@@ -13,7 +13,9 @@ let minhasReservas = [];
 let abaMinhasReservasAtiva = 'agendadas';
 let seletorReservaAberto = null;
 let dialogoTechAgendaAtivo = null;
-let focoAnteriorModalLogin = null;
+let loginGoogleEmAndamento = false;
+let estadoInicialAutenticacaoRecebido = false;
+let usuarioEstavaAutenticado = false;
 let secaoPendenteAposLogin = window.sessionStorage.getItem('techagenda:pending-section');
 window.techAgendaFirebaseAdmin = false;
 window.techAgendaNetlifyAdminSession = false;
@@ -232,7 +234,6 @@ let ambientesCadastrados = Object.entries(dadosSalas).map(([nome, sala]) => ({
 
 window.addEventListener('DOMContentLoaded', () => {
     configurarDialogoTechAgenda();
-    configurarNavegacaoMobile();
     configurarInstalacaoPwa();
     configurarContatoCT();
     const adminPanelAtLoad = isNetlifyAdminPanelRoute();
@@ -262,6 +263,7 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     } else {
         window.firebaseAuthApi.onAuthStateChanged(window.firebaseAuth, async (firebaseUser) => {
+            const loginRecemConcluido = detectarLoginRecente(firebaseUser);
             if (!firebaseUser) {
                 const hadAdminSession = window.techAgendaNetlifyAdminSession ||
                     window.techAgendaAdminSession;
@@ -284,7 +286,7 @@ window.addEventListener('DOMContentLoaded', () => {
                 if (isAdminRoute()) {
                     document.documentElement.style.visibility = '';
                     mostrarPainelAdminBloqueado("Entre com sua conta Google para acessar a administração.");
-                    abrirModalLogin();
+                    realizarLoginGoogle();
                 } else if (document.getElementById('administracao')?.style.display !== 'none') {
                     showSection('home');
                 }
@@ -359,14 +361,17 @@ window.addEventListener('DOMContentLoaded', () => {
                     window.techAgendaAdminSession =
                         window.techAgendaBackend === 'local';
                     window.techAgendaFirebaseAdmin = false;
-                    if (!openUserReservations) {
+                    if (loginRecemConcluido || !openUserReservations) {
                         window.history.replaceState(null, '', '/admin/painel');
                     }
                     atualizarVisibilidadeMenuAdmin(true);
                     atualizarInterfaceUsuario();
-                    fecharModalLogin();
                     liberarPainelAdmin();
-                    if (openUserReservations) {
+                    if (loginRecemConcluido) {
+                        secaoPendenteAposLogin = null;
+                        window.sessionStorage.removeItem('techagenda:pending-section');
+                        showSection('lista');
+                    } else if (openUserReservations) {
                         secaoPendenteAposLogin = null;
                         window.sessionStorage.removeItem('techagenda:pending-section');
                         showSection('minhas-reservas');
@@ -392,7 +397,6 @@ window.addEventListener('DOMContentLoaded', () => {
                 window.techAgendaFirebaseAdmin = false;
                 atualizarVisibilidadeMenuAdmin(false);
                 atualizarInterfaceUsuario();
-                fecharModalLogin();
                 if (secaoPendenteAposLogin === 'minhas-reservas' ||
                     window.sessionStorage.getItem('techagenda:pending-section') === 'minhas-reservas') {
                     secaoPendenteAposLogin = null;
@@ -417,7 +421,7 @@ window.addEventListener('DOMContentLoaded', () => {
         });
     }
     if (new URLSearchParams(window.location.search).get('login') === 'google') {
-        abrirModalLogin();
+        realizarLoginGoogle();
     }
     if (!adminPanelAtLoad) {
         garantirDataInicialReserva();
@@ -441,13 +445,16 @@ function temAcessoAdministrativo() {
 }
 
 function atualizarVisibilidadeMenuAdmin(visible) {
-    const menuAdmin = document.getElementById('menu-admin');
-    if (menuAdmin) menuAdmin.hidden = !visible;
-    const menuLista = document.getElementById('menu-lista');
-    if (menuLista) menuLista.hidden = !visible;
-    const mobileAdminButton = document.getElementById('mobile-nav-admin');
-    if (mobileAdminButton) mobileAdminButton.hidden = !visible;
-    if (!visible) fecharMenuAdminMobile();
+    ['menu-admin', 'menu-lista', 'mobile-nav-lista', 'mobile-nav-admin']
+        .forEach((id) => {
+            const item = document.getElementById(id);
+            if (item) item.hidden = !visible;
+        });
+    ['menu-minhas-reservas', 'menu-falar', 'mobile-nav-minhas-reservas', 'mobile-nav-falar']
+        .forEach((id) => {
+            const item = document.getElementById(id);
+            if (item) item.hidden = visible;
+        });
     const listButton = document.getElementById('btn-confirmacao-lista');
     if (listButton) listButton.hidden = !visible;
 }
@@ -537,6 +544,15 @@ function sincronizarEstadoAutenticacao(firebaseUser) {
         atualizarVisibilidadeMenuAdmin(false);
     }
     atualizarInterfaceUsuario();
+}
+
+function detectarLoginRecente(firebaseUser) {
+    const loginRecemConcluido = estadoInicialAutenticacaoRecebido &&
+        !usuarioEstavaAutenticado &&
+        Boolean(firebaseUser);
+    estadoInicialAutenticacaoRecebido = true;
+    usuarioEstavaAutenticado = Boolean(firebaseUser);
+    return loginRecemConcluido;
 }
 
 async function carregarReservasDisponibilidade() {
@@ -1527,7 +1543,7 @@ function showSection(sectionId, element) {
     if (sectionId === 'minhas-reservas' && !window.firebaseAuth?.currentUser) {
         secaoPendenteAposLogin = 'minhas-reservas';
         window.sessionStorage.setItem('techagenda:pending-section', secaoPendenteAposLogin);
-        abrirModalLogin();
+        realizarLoginGoogle();
         return;
     }
     if (sectionId === 'lista' && !temAcessoAdministrativo()) {
@@ -1539,11 +1555,9 @@ function showSection(sectionId, element) {
         mostrarPainelAdminBloqueado(window.firebaseAuth?.currentUser
             ? "Esta conta Google não está autorizada como administradora."
             : "Entre com sua conta Google para acessar a administração.");
-        if (!window.firebaseAuth?.currentUser) abrirModalLogin();
+        if (!window.firebaseAuth?.currentUser) realizarLoginGoogle();
         return;
     }
-
-    fecharMenuAdminMobile();
 
     // 1. Esconde todas as seções
     document.querySelectorAll('.view').forEach(v => v.style.display = 'none');
@@ -1576,21 +1590,13 @@ function showSection(sectionId, element) {
         mobileSectionButton.classList.add('active');
         mobileSectionButton.setAttribute('aria-current', 'page');
     }
-    const mobileAdminButton = document.getElementById('mobile-nav-admin');
-    if (mobileAdminButton && ['lista', 'administracao'].includes(sectionId)) {
-        mobileAdminButton.classList.add('active');
-        mobileAdminButton.setAttribute('aria-current', 'page');
-    } else if (mobileAdminButton) {
-        mobileAdminButton.classList.remove('active');
-        mobileAdminButton.removeAttribute('aria-current');
-    }
-
     // 4. Se for a tela de reserva, atualiza a grade de disponibilidade
     if (sectionId === 'reserva') {
         garantirDataInicialReserva();
         carregarGradeHorarios();
     }
     if (sectionId === 'lista') {
+        definirDataInicialFiltroLista();
         atualizarTabela();
     }
     if (sectionId === 'minhas-reservas') {
@@ -1663,21 +1669,6 @@ function toggleMenu() {
     if (sidebar) sidebar.classList.toggle('active');
 }
 
-function configurarNavegacaoMobile() {
-    document.addEventListener('pointerdown', (event) => {
-        const menu = document.getElementById('mobile-admin-menu');
-        const button = document.getElementById('mobile-nav-admin');
-        if (!menu || menu.hidden || menu.contains(event.target) || button?.contains(event.target)) return;
-        fecharMenuAdminMobile();
-    });
-    document.addEventListener('keydown', (event) => {
-        const menu = document.getElementById('mobile-admin-menu');
-        if (event.key !== 'Escape' || !menu || menu.hidden) return;
-        fecharMenuAdminMobile();
-        document.getElementById('mobile-nav-admin')?.focus();
-    });
-}
-
 function configurarInstalacaoPwa() {
     const installButton = document.getElementById('btn-instalar-app');
     if (!installButton) return;
@@ -1748,29 +1739,6 @@ function configurarInstalacaoPwa() {
         navigator.serviceWorker.register('/service-worker.js')
             .catch((error) => console.error('Não foi possível registrar o service worker do TechAgenda:', error));
     }
-}
-
-function toggleMobileAdminMenu() {
-    const button = document.getElementById('mobile-nav-admin');
-    const menu = document.getElementById('mobile-admin-menu');
-    if (!button || button.hidden || !menu) return;
-    menu.hidden = !menu.hidden;
-    button.setAttribute('aria-expanded', String(!menu.hidden));
-    if (!menu.hidden) menu.querySelector('button')?.focus();
-}
-
-function fecharMenuAdminMobile() {
-    const menu = document.getElementById('mobile-admin-menu');
-    const button = document.getElementById('mobile-nav-admin');
-    if (menu) menu.hidden = true;
-    button?.setAttribute('aria-expanded', 'false');
-}
-
-function navegarParaSecaoAdmin(sectionId) {
-    if (!temAcessoAdministrativo()) return;
-    fecharMenuAdminMobile();
-    showSection(sectionId);
-    document.getElementById('mobile-nav-admin')?.focus({ preventScroll: true });
 }
 
 // ==========================================
@@ -2749,18 +2717,7 @@ async function salvarReserva() {
     // 1. Verificação de autenticação
     const firebaseUser = window.firebaseAuth && window.firebaseAuth.currentUser;
     if (!firebaseUser || !usuarioLogado || usuarioLogado.uid !== firebaseUser.uid) {
-        const mensagem = window.techAgendaAdminSession
-            ? 'A sessão administrativa permite navegar pelo site. Para confirmar uma reserva, entre com uma conta Google.'
-            : 'Entre com sua conta Google para confirmar uma reserva.';
-        const abrirLogin = await mostrarDialogoTechAgenda({
-            tipo: 'aviso',
-            titulo: 'Login necessário',
-            mensagem,
-            cancelavel: true,
-            textoCancelar: 'Agora não',
-            textoConfirmar: 'Entrar com Google'
-        });
-        if (abrirLogin) abrirModalLogin();
+        realizarLoginGoogle();
         return;
     }
 
@@ -2948,6 +2905,22 @@ function formataData(dataString) {
 // ATUALIZAÇÃO DA TABELA DE RESERVAS (ABA LISTA)
 // ==========================================
 
+function obterDataAtualCentroTecnologico(agora = new Date()) {
+    const partes = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Fortaleza',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(agora);
+    const data = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
+    return `${data.year}-${data.month}-${data.day}`;
+}
+
+function definirDataInicialFiltroLista() {
+    const filtroData = document.getElementById('lista-filtro-data');
+    if (filtroData) filtroData.value = obterDataAtualCentroTecnologico();
+}
+
 async function atualizarTabela() {
     if (!temAcessoAdministrativo()) {
         atualizarVisibilidadeMenuAdmin(false);
@@ -3100,6 +3073,13 @@ function criarLinhaReservaLista(reserva, agora) {
     const row = document.createElement('tr');
     const interval = extrairIntervaloReserva(reserva);
     const status = situacaoReservaLista(reserva, agora);
+    const environment = document.createElement('td');
+    environment.dataset.label = 'Ambiente';
+    const environmentName = document.createElement('span');
+    environmentName.className = 'reservation-list-environment';
+    environmentName.textContent = reserva.ambiente || 'Ambiente não informado';
+    environment.appendChild(environmentName);
+
     const user = document.createElement('td');
     user.dataset.label = 'Responsável';
     const userName = document.createElement('strong');
@@ -3112,13 +3092,6 @@ function criarLinhaReservaLista(reserva, agora) {
         reason.textContent = reserva.motivo;
         user.appendChild(reason);
     }
-
-    const environment = document.createElement('td');
-    environment.dataset.label = 'Ambiente';
-    const environmentName = document.createElement('span');
-    environmentName.className = 'reservation-list-environment';
-    environmentName.textContent = reserva.ambiente || 'Ambiente não informado';
-    environment.appendChild(environmentName);
 
     const schedule = document.createElement('td');
     schedule.dataset.label = 'Data e horário';
@@ -3154,7 +3127,7 @@ function criarLinhaReservaLista(reserva, agora) {
         cancelada: 'Cancelada'
     }[status]));
     situation.appendChild(badge);
-    row.append(user, environment, schedule, situation);
+    row.append(environment, user, schedule, situation);
     return row;
 }
 
@@ -3211,42 +3184,21 @@ function irParaListaReservas() {
 // AUTENTICAÇÃO GOOGLE E PERFIL DO USUÁRIO
 // ==========================================
 
-function abrirModalLogin() {
+function alternarAutenticacaoUsuario() {
     if (usuarioLogado) {
         sairDaConta();
         return;
     }
 
-    limparErroAutenticacao();
-    const modalLogin = document.getElementById('modalLogin');
-    if (!modalLogin || modalLogin.style.display === 'flex') return;
-    focoAnteriorModalLogin = document.activeElement;
-    modalLogin.style.display = 'flex';
-    document.getElementById('btn-login-google')?.focus();
-}
-
-function fecharModalLogin() {
-    const modalLogin = document.getElementById('modalLogin');
-    if (!modalLogin) return;
-    modalLogin.style.display = 'none';
-    if (focoAnteriorModalLogin?.isConnected && focoAnteriorModalLogin !== document.body) {
-        focoAnteriorModalLogin.focus({ preventScroll: true });
-    }
-    focoAnteriorModalLogin = null;
+    realizarLoginGoogle();
 }
 
 function mostrarErroAutenticacao(mensagem) {
-    const erro = document.getElementById('auth-erro');
-    if (!erro) return;
-    erro.textContent = mensagem;
-    erro.hidden = false;
-}
-
-function limparErroAutenticacao() {
-    const erro = document.getElementById('auth-erro');
-    if (!erro) return;
-    erro.textContent = "";
-    erro.hidden = true;
+    return mostrarDialogoTechAgenda({
+        tipo: 'erro',
+        titulo: 'Erro na autenticação',
+        mensagem
+    });
 }
 
 function obterOuCriarPerfil(firebaseUser) {
@@ -3284,12 +3236,8 @@ function obterOuCriarPerfil(firebaseUser) {
 }
 
 async function realizarLoginGoogle() {
-    const botao = document.getElementById('btn-login-google');
-    const textoBotao = botao && botao.querySelector('span');
-    const textoOriginal = textoBotao ? textoBotao.textContent : "Continuar com Google";
-    limparErroAutenticacao();
-    if (botao) botao.disabled = true;
-    if (textoBotao) textoBotao.textContent = "Conectando ao Google...";
+    if (loginGoogleEmAndamento) return;
+    loginGoogleEmAndamento = true;
 
     try {
         const api = window.firebaseAuthApi;
@@ -3299,7 +3247,6 @@ async function realizarLoginGoogle() {
         await api.setPersistence(window.firebaseAuth, api.browserLocalPersistence);
         const provedor = new api.GoogleAuthProvider();
         await api.signInWithPopup(window.firebaseAuth, provedor);
-        fecharModalLogin();
     } catch (error) {
         console.error("Erro ao autenticar com Google:", error);
         const mensagens = {
@@ -3309,10 +3256,9 @@ async function realizarLoginGoogle() {
             "auth/operation-not-allowed": "O provedor Google ainda não foi habilitado no Firebase Console.",
             "permission-denied": "O Firebase recusou o acesso ao perfil. Verifique as regras do Firestore."
         };
-        mostrarErroAutenticacao(mensagens[error.code] || "Não foi possível entrar com Google. Verifique sua conexão e a configuração do Firebase.");
+        await mostrarErroAutenticacao(mensagens[error.code] || "Não foi possível entrar com Google. Verifique sua conexão e a configuração do Firebase.");
     } finally {
-        if (botao) botao.disabled = false;
-        if (textoBotao) textoBotao.textContent = textoOriginal;
+        loginGoogleEmAndamento = false;
     }
 }
 
@@ -3382,7 +3328,7 @@ function atualizarInterfaceUsuario() {
             avatar.hidden = true;
             avatar.removeAttribute('src');
         }
-        if (botaoStatus) botaoStatus.title = "Continuar com Google";
+        if (botaoStatus) botaoStatus.title = "Entrar com Google";
     }
 }
 
@@ -3436,14 +3382,10 @@ function fecharModal() {
 // Evento global para fechar modais ao clicar no fundo
 window.onclick = function(event) {
     const modalInfo = document.getElementById('modalInformacao');
-    const modalLogin = document.getElementById('modalLogin');
     const modalConfirmacao = document.getElementById('modalConfirmacaoReserva');
     
     if (event.target === modalInfo) {
         fecharModal();
-    }
-    if (event.target === modalLogin) {
-        fecharModalLogin();
     }
     if (event.target === modalConfirmacao) {
         fecharModalConfirmacao();

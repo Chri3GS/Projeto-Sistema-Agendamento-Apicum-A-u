@@ -2,7 +2,7 @@
 
 ## Login e acesso administrativo
 
-Todos entram pelo botão **Continuar com Google** no site. Não há seleção de perfil nem login administrativo por usuário e senha. O Firebase Authentication mantém a sessão Google; contas comuns usam o TechAgenda normalmente.
+Todos entram pelo botão **Entrar** no site, que inicia diretamente a autenticação com Google. Não há seleção de perfil nem login administrativo por usuário e senha. O Firebase Authentication mantém a sessão Google; contas comuns usam o TechAgenda normalmente.
 
 O painel administrativo é protegido em duas camadas:
 

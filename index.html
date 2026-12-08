@@ -61,7 +61,7 @@
 </nav>
     
     <main class="content">
-        <button class="btn-entrar-topo" id="btn-status-usuario" onclick="abrirModalLogin()">
+        <button class="btn-entrar-topo" id="btn-status-usuario" onclick="alternarAutenticacaoUsuario()">
             <img src="imagens/icone login.png" class="nav-icon" id="icone-login-topo" alt="">
             <img class="avatar-usuario-topo" id="avatar-usuario-topo" alt="Foto do usuário" hidden>
             <span id="texto-usuario-topo">Entrar</span>
@@ -373,8 +373,8 @@
                     <table id="tabela-reservas" class="reservation-list-table">
                         <thead>
                             <tr>
-                                <th scope="col">Responsável</th>
                                 <th scope="col">Ambiente</th>
+                                <th scope="col">Responsável</th>
                                 <th scope="col">Data e horário</th>
                                 <th scope="col">Situação</th>
                             </tr>
@@ -429,24 +429,26 @@
             <img src="imagens/icone reserva.png" alt="" aria-hidden="true">
             <span>Reserva</span>
         </button>
-        <button class="mobile-nav-item" type="button" data-mobile-section="minhas-reservas"
+        <button id="mobile-nav-minhas-reservas" class="mobile-nav-item" type="button" data-mobile-section="minhas-reservas"
             onclick="showSection('minhas-reservas')">
             <img src="imagens/icone lista.png" alt="" aria-hidden="true">
             <span>Minhas Reservas</span>
         </button>
-        <button class="mobile-nav-item" type="button" data-mobile-section="falarComCt" onclick="showSection('falarComCt')">
+        <button id="mobile-nav-lista" class="mobile-nav-item mobile-nav-admin" type="button" data-mobile-section="lista"
+            hidden onclick="showSection('lista')">
+            <img src="imagens/icone lista.png" alt="" aria-hidden="true">
+            <span>Lista</span>
+        </button>
+        <button id="mobile-nav-falar" class="mobile-nav-item" type="button" data-mobile-section="falarComCt"
+            onclick="showSection('falarComCt')">
             <img src="imagens/icone falar com CT.png" alt="" aria-hidden="true">
             <span>Falar com o CT</span>
         </button>
-        <button id="mobile-nav-admin" class="mobile-nav-item mobile-nav-admin" type="button" hidden
-            aria-controls="mobile-admin-menu" aria-expanded="false" onclick="toggleMobileAdminMenu()">
+        <button id="mobile-nav-admin" class="mobile-nav-item mobile-nav-admin" type="button"
+            data-mobile-section="administracao" hidden onclick="showSection('administracao')">
             <img src="imagens/icone login.png" alt="" aria-hidden="true">
-            <span>Admin</span>
+            <span>Administração</span>
         </button>
-        <div id="mobile-admin-menu" class="mobile-admin-menu" aria-label="Opções administrativas" hidden>
-            <button type="button" onclick="navegarParaSecaoAdmin('lista')">Lista geral</button>
-            <button type="button" onclick="navegarParaSecaoAdmin('administracao')">Administração</button>
-        </div>
     </nav>
 
     <div id="modalInformacao" class="modal">
@@ -467,30 +469,6 @@
         </div>
     </div>
 </div>
-<div id="modalLogin" class="modal">
-    <div class="modal-content" style="max-width: 450px;">
-        <div class="modal-header" style="position: relative;">
-            <h2 id="loginModalTitulo">Entrar no Sistema</h2>
-            <span class="close-modal" onclick="fecharModalLogin()">&times;</span>
-        </div>
-        
-        <div class="modal-body">
-            <div id="tela-login-google">
-                <button class="btn-google" id="btn-login-google" onclick="realizarLoginGoogle()">
-                    <svg class="google-icon" viewBox="0 0 48 48" aria-hidden="true">
-                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.73 7.18l7.27 5.64c4.25-3.92 7.5-9.71 7.5-17.29z"/>
-                        <path fill="#FBBC05" d="M10.53 28.59A14.4 14.4 0 0 1 9.75 24c0-1.59.27-3.13.75-4.59l-7.98-6.19A23.9 23.9 0 0 0 0 24c0 3.87.93 7.54 2.56 10.78l7.97-6.19z"/>
-                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.9-5.8l-7.27-5.64c-2.02 1.36-4.6 2.17-8.63 2.17-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-                    </svg>
-                    <span>Continuar com Google</span>
-                </button>
-                <p id="auth-erro" class="auth-erro" role="alert" hidden></p>
-            </div>
-        </div>
-    </div>
-</div>
-
 <!-- Modal de Feedback de Confirmação de Agendamento -->
 <div id="modalConfirmacaoReserva" class="modal">
     <div class="modal-content modal-confirmacao-content">

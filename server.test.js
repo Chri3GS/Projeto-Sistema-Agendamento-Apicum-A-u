@@ -88,7 +88,8 @@ test('protege URLs administrativas e remove o login por usuário e senha', async
         assert.match(html, /name="techagenda-backend" content="local"/);
         assert.match(html, /Carregando painel administrativo\.\.\./);
         assert.doesNotMatch(html, /Tipo de usuário|cad-tipo|Administrador<\/option>/);
-        assert.match(html, /Continuar com Google/);
+        assert.match(html, /<span id="texto-usuario-topo">Entrar<\/span>/);
+        assert.doesNotMatch(html, /id="modalLogin"|Entrar no Sistema/);
 
         assert.equal((await fetch(`${baseUrl}/api/admin/dashboard`)).status, 401);
         const noToken = await fetch(`${baseUrl}/api/admin/session`, {
@@ -224,12 +225,13 @@ test('recusa corpos JSON acima do limite antes de executar a operação administ
     });
 });
 
-test('a tela de login não oferece seleção do tipo de usuário', () => {
+test('o botão Entrar inicia a autenticação sem modal intermediário', () => {
     const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
     const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
     const styles = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
 
-    assert.match(html, /Continuar com Google/);
+    assert.match(html, /id="btn-status-usuario" onclick="alternarAutenticacaoUsuario\(\)"/);
+    assert.doesNotMatch(html, /id="modalLogin"|Entrar no Sistema|Continuar com Google/);
     assert.match(html, /id="menu-lista" hidden/);
     assert.match(html, /id="btn-confirmacao-lista"[^>]*hidden/);
     assert.match(html, /Carregando painel administrativo\.\.\./);
@@ -241,6 +243,60 @@ test('a tela de login não oferece seleção do tipo de usuário', () => {
     assert.match(script, /history\.replaceState\(null, '', '\/admin\/painel'\)/);
     assert.match(styles, /html\.admin-panel-pending \.admin-panel-loading/);
     assert.match(script, /sectionId === 'lista' && !temAcessoAdministrativo\(\)/);
+});
+
+test('login Google impede pop-ups simultâneos e informa o cancelamento', async () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const start = script.indexOf('async function realizarLoginGoogle(');
+    const end = script.indexOf('async function sairDaConta(', start);
+    assert.ok(start >= 0 && end > start, 'encontrou a implementação de login Google');
+
+    let popupCalls = 0;
+    let rejectPopup;
+    let popupResult = new Promise((resolve, reject) => {
+        rejectPopup = reject;
+    });
+    const dialogs = [];
+    const browser = {
+        loginGoogleEmAndamento: false,
+        window: {
+            firebaseAuth: {},
+            firebaseAuthApi: {
+                browserLocalPersistence: 'local',
+                async setPersistence() {},
+                GoogleAuthProvider: function GoogleAuthProvider() {},
+                signInWithPopup() {
+                    popupCalls += 1;
+                    return popupResult;
+                }
+            },
+            db: {},
+            firestore: {}
+        },
+        console: { error() {} },
+        mostrarErroAutenticacao(message) {
+            dialogs.push(message);
+            return Promise.resolve();
+        }
+    };
+    const login = vm.runInNewContext(
+        `${script.slice(start, end)}; realizarLoginGoogle;`,
+        browser
+    );
+
+    const firstAttempt = login();
+    const secondAttempt = login();
+    await new Promise(setImmediate);
+    assert.equal(popupCalls, 1);
+
+    rejectPopup(Object.assign(new Error('closed'), { code: 'auth/popup-closed-by-user' }));
+    await Promise.all([firstAttempt, secondAttempt]);
+    assert.deepEqual(dialogs, ['A janela do Google foi fechada antes de concluir o login.']);
+    assert.equal(browser.loginGoogleEmAndamento, false);
+
+    popupResult = Promise.resolve();
+    await login();
+    assert.equal(popupCalls, 2);
 });
 
 test('a lista de reservas exige acesso administrativo', async () => {
@@ -268,6 +324,232 @@ test('a lista de reservas exige acesso administrativo', async () => {
     );
 
     await atualizarTabela();
+});
+
+test('redireciona à Lista somente após login recente e autorização administrativa', () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const start = script.indexOf('function detectarLoginRecente(');
+    const end = script.indexOf('async function carregarReservasDisponibilidade(', start);
+    assert.ok(start >= 0 && end > start, 'encontrou a detecção de login recente');
+    const detectarLoginRecente = vm.runInNewContext(
+        `let estadoInicialAutenticacaoRecebido = false;
+        let usuarioEstavaAutenticado = false;
+        ${script.slice(start, end)}
+        detectarLoginRecente;`
+    );
+
+    assert.equal(detectarLoginRecente({ uid: 'uid-admin-restaurado' }), false);
+    assert.equal(detectarLoginRecente({ uid: 'uid-admin-restaurado' }), false);
+
+    const novaSessao = vm.runInNewContext(
+        `let estadoInicialAutenticacaoRecebido = false;
+        let usuarioEstavaAutenticado = false;
+        ${script.slice(start, end)}
+        detectarLoginRecente;`
+    );
+    assert.equal(novaSessao(null), false);
+    assert.equal(novaSessao({ uid: 'uid-admin' }), true);
+
+    const authCheck = script.indexOf('isAdmin = await iniciarSessaoAdminServidor(firebaseUser);');
+    const adminBranchStart = script.indexOf('if (isAdmin) {', authCheck);
+    const adminBranchEnd = script.indexOf('const resultadoPerfil = await perfilPromise;', adminBranchStart);
+    const adminBranch = script.slice(adminBranchStart, adminBranchEnd);
+    assert.ok(authCheck >= 0 && adminBranchStart > authCheck && adminBranchEnd > adminBranchStart);
+    assert.match(adminBranch, /if \(loginRecemConcluido\)[\s\S]*?showSection\('lista'\)/);
+    const commonBranchEnd = script.indexOf('} catch (error) {', adminBranchEnd);
+    assert.doesNotMatch(script.slice(adminBranchEnd, commonBranchEnd), /showSection\('lista'\)/);
+});
+
+test('filtro da Lista inicia na data de Fortaleza e aceita data manual ou vazia', () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const dateStart = script.indexOf('function obterDataAtualCentroTecnologico(');
+    const dateEnd = script.indexOf('async function atualizarTabela(', dateStart);
+    assert.ok(dateStart >= 0 && dateEnd > dateStart, 'encontrou os helpers de data da Lista');
+
+    const filter = { value: '' };
+    class FixedDate extends Date {
+        constructor(...args) {
+            super(...(args.length ? args : ['2026-12-08T02:30:00.000Z']));
+        }
+    }
+    const dates = vm.runInNewContext(
+        `${script.slice(dateStart, dateEnd)}
+        ({ obterDataAtualCentroTecnologico, definirDataInicialFiltroLista });`,
+        {
+            Date: FixedDate,
+            Intl,
+            document: { getElementById: () => filter }
+        }
+    );
+    assert.equal(dates.obterDataAtualCentroTecnologico(new Date('2026-12-08T02:30:00.000Z')), '2026-12-07');
+    dates.definirDataInicialFiltroLista();
+    assert.equal(filter.value, '2026-12-07');
+
+    const configureStart = script.indexOf('function configurarFiltrosLista(');
+    const configureEnd = script.indexOf('function situacaoReservaLista(', configureStart);
+    const renderStart = script.indexOf('function renderizarListaReservas(', configureEnd);
+    const renderEnd = script.indexOf('function criarLinhaReservaLista(', renderStart);
+    const reservations = [
+        { usuario: 'Ana', ambiente: 'Biblioteca', data: '2026-12-07' },
+        { usuario: 'Bruno', ambiente: 'Sala 01', data: '2026-12-08' }
+    ];
+    const controls = {
+        'lista-pesquisa': { value: '', addEventListener() {} },
+        'lista-filtro-ambiente': { value: '', addEventListener() {} },
+        'lista-filtro-data': {
+            value: '',
+            listeners: {},
+            addEventListener(type, handler) { this.listeners[type] = handler; }
+        },
+        'lista-filtro-situacao': { value: '', addEventListener() {} },
+        'lista-resultado-count': {}
+    };
+    const tbody = {
+        children: [],
+        replaceChildren() { this.children = []; },
+        appendChild(row) { this.children.push(row); },
+        insertRow() {
+            const row = {
+                cells: [],
+                insertCell() {
+                    const cell = {};
+                    this.cells.push(cell);
+                    return cell;
+                }
+            };
+            this.children.push(row);
+            return row;
+        }
+    };
+    const list = vm.runInNewContext(
+        `let todasAsReservas = ${JSON.stringify(reservations)};
+        ${script.slice(configureStart, configureEnd)}
+        ${script.slice(renderStart, renderEnd)}
+        ({ configurarFiltrosLista, renderizarListaReservas });`,
+        {
+            document: {
+                querySelector: () => tbody,
+                getElementById: (id) => controls[id]
+            },
+            extrairIntervaloReserva(reserva) {
+                return {
+                    dataStr: reserva.data,
+                    inicio: new Date(`${reserva.data}T10:00:00-03:00`)
+                };
+            },
+            situacaoReservaLista: () => 'ativa',
+            criarLinhaReservaLista: (reserva) => ({ reserva })
+        }
+    );
+    list.configurarFiltrosLista();
+    controls['lista-filtro-data'].value = '2026-12-08';
+    controls['lista-filtro-data'].listeners.change();
+    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Bruno']);
+
+    controls['lista-filtro-data'].value = '';
+    controls['lista-filtro-data'].listeners.input();
+    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Ana', 'Bruno']);
+
+    const openList = script.slice(script.indexOf("if (sectionId === 'lista') {"));
+    const updateStart = script.indexOf('async function atualizarTabela()');
+    const updateEnd = script.indexOf('function configurarFiltrosLista()', updateStart);
+    assert.match(openList, /definirDataInicialFiltroLista\(\);\s*atualizarTabela\(\);/);
+    assert.doesNotMatch(script.slice(updateStart, updateEnd), /definirDataInicialFiltroLista/);
+});
+
+test('colunas da Lista mantêm ordem e rótulos responsivos com motivo no responsável', () => {
+    const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const tableStart = html.indexOf('<table id="tabela-reservas"');
+    const tableEnd = html.indexOf('</table>', tableStart);
+    const headers = [...html.slice(tableStart, tableEnd).matchAll(/<th scope="col">([^<]+)<\/th>/g)]
+        .map((match) => match[1]);
+    assert.deepEqual(headers, ['Ambiente', 'Responsável', 'Data e horário', 'Situação']);
+
+    const rowStart = script.indexOf('function criarLinhaReservaLista(');
+    const rowEnd = script.indexOf('function abrirModalConfirmacao(', rowStart);
+    assert.ok(rowStart >= 0 && rowEnd > rowStart, 'encontrou o renderizador das linhas');
+    const createRow = vm.runInNewContext(
+        `${script.slice(rowStart, rowEnd)}; criarLinhaReservaLista;`,
+        {
+            document: {
+                createElement(tagName) {
+                    return {
+                        tagName,
+                        children: [],
+                        dataset: {},
+                        appendChild(child) { this.children.push(child); },
+                        append(...children) { this.children.push(...children); },
+                        setAttribute() {}
+                    };
+                },
+                createTextNode(textContent) { return { textContent }; }
+            },
+            extrairIntervaloReserva: () => ({
+                inicio: new Date('2026-12-08T10:00:00.000Z'),
+                horaInicio: '07:00',
+                horaFim: '08:00'
+            }),
+            situacaoReservaLista: () => 'ativa'
+        }
+    );
+    const row = createRow({
+        ambiente: 'Biblioteca',
+        usuario: 'Ana',
+        motivo: 'Estudo em grupo'
+    });
+    assert.deepEqual(Array.from(row.children, (cell) => cell.dataset.label), headers);
+    assert.equal(row.children[1].children[1].textContent, 'Estudo em grupo');
+    assert.match(html, /id="mobile-nav-lista"[^>]*data-mobile-section="lista"/);
+    assert.match(html, /id="mobile-nav-admin"[^>]*data-mobile-section="administracao"/);
+    assert.doesNotMatch(html, /mobile-admin-menu/);
+    assert.match(fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8'),
+        /mobile-nav-item\.active/);
+});
+
+test('menu distingue papéis após autorização e restaura opções comuns ao sair', () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const start = script.indexOf('function atualizarVisibilidadeMenuAdmin(');
+    const end = script.indexOf('function mostrarPainelAdminBloqueado(', start);
+    assert.ok(start >= 0 && end > start, 'encontrou a atualização do menu por papel');
+
+    const ids = [
+        'menu-admin',
+        'menu-lista',
+        'menu-minhas-reservas',
+        'menu-falar',
+        'mobile-nav-lista',
+        'mobile-nav-admin',
+        'mobile-nav-minhas-reservas',
+        'mobile-nav-falar',
+        'btn-confirmacao-lista'
+    ];
+    const items = Object.fromEntries(ids.map((id) => [id, { hidden: false }]));
+    const atualizarMenu = vm.runInNewContext(
+        `${script.slice(start, end)}; atualizarVisibilidadeMenuAdmin;`,
+        { document: { getElementById: (id) => items[id] || null } }
+    );
+
+    atualizarMenu(true);
+    for (const id of ['menu-minhas-reservas', 'menu-falar', 'mobile-nav-minhas-reservas', 'mobile-nav-falar']) {
+        assert.equal(items[id].hidden, true, `${id} fica oculto para administradores`);
+    }
+    for (const id of ['menu-admin', 'menu-lista', 'mobile-nav-lista', 'mobile-nav-admin']) {
+        assert.equal(items[id].hidden, false, `${id} fica visível para administradores`);
+    }
+
+    atualizarMenu(false);
+    for (const id of ['menu-minhas-reservas', 'menu-falar', 'mobile-nav-minhas-reservas', 'mobile-nav-falar']) {
+        assert.equal(items[id].hidden, false, `${id} volta para usuários comuns`);
+    }
+    for (const id of ['menu-admin', 'menu-lista', 'mobile-nav-lista', 'mobile-nav-admin']) {
+        assert.equal(items[id].hidden, true, `${id} fica oculto para usuários comuns`);
+    }
+
+    const backendCheck = script.indexOf('isAdmin = await iniciarSessaoAdminServidor(firebaseUser);');
+    const adminDecision = script.indexOf('if (isAdmin) {', backendCheck);
+    assert.ok(backendCheck >= 0 && adminDecision > backendCheck);
+    assert.ok(script.indexOf('atualizarVisibilidadeMenuAdmin(true)', adminDecision) > adminDecision);
 });
 
 test('parser de reservas entende o formato de data usado pelo backend', () => {

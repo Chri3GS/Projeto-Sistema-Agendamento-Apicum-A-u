@@ -1586,38 +1586,6 @@ th { background: var(--primary-blue); color: white; }
         outline-offset: -2px;
     }
 
-    .mobile-admin-menu {
-        position: absolute;
-        right: 8px;
-        bottom: calc(100% + 8px);
-        display: flex;
-        min-width: 180px;
-        flex-direction: column;
-        gap: 4px;
-        padding: 8px;
-        border: 1px solid #dbeafe;
-        border-radius: 12px;
-        background: #fff;
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
-    }
-
-    .mobile-admin-menu button {
-        padding: 11px 12px;
-        border: 0;
-        border-radius: 8px;
-        background: #fff;
-        color: var(--primary-blue);
-        cursor: pointer;
-        font: inherit;
-        font-weight: 650;
-        text-align: left;
-    }
-
-    .mobile-admin-menu button:hover,
-    .mobile-admin-menu button:focus-visible {
-        background: #eff6ff;
-    }
-
     .grid-ambientes {
         grid-template-columns: 1fr !important;
     }
@@ -1710,6 +1678,8 @@ th { background: var(--primary-blue); color: white; }
 
 #menu-admin[hidden],
 #menu-lista[hidden],
+#menu-minhas-reservas[hidden],
+#menu-falar[hidden],
 #btn-confirmacao-lista[hidden] {
     display: none;
 }
