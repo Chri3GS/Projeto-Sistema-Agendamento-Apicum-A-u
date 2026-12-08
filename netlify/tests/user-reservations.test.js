@@ -32,6 +32,10 @@ test('encaminha token validado pelo store às operações da conta', async () =>
             calls.push(['list', token]);
             return [{ id: 'reservation-1' }];
         },
+        async linkPendingReservations(token) {
+            calls.push(['linkPending', token]);
+            return { vinculadas: 1 };
+        },
         async updateUserReservation(id, data, token) {
             calls.push(['update', id, data, token]);
             return { ok: true };
@@ -49,6 +53,11 @@ test('encaminha token validado pelo store às operações da conta', async () =>
         data: { dataReserva: '2026-11-25', horaInicio: '10:00', horaFim: '11:00' }
     }))).statusCode, 200);
     assert.equal((await handler(request('cancel', { id: 'reservation-1' }))).statusCode, 200);
+    const linkResponse = await handler(request('linkPending', {
+        email: 'someone-else@example.com',
+        uid: 'someone-else'
+    }));
+    assert.deepEqual(JSON.parse(linkResponse.body), { vinculadas: 1 });
     assert.deepEqual(calls, [
         ['list', 'firebase-id-token'],
         ['update', 'reservation-1', {
@@ -56,7 +65,8 @@ test('encaminha token validado pelo store às operações da conta', async () =>
             horaInicio: '10:00',
             horaFim: '11:00'
         }, 'firebase-id-token'],
-        ['cancel', 'reservation-1', 'firebase-id-token']
+        ['cancel', 'reservation-1', 'firebase-id-token'],
+        ['linkPending', 'firebase-id-token']
     ]);
 });
 

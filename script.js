@@ -6,6 +6,7 @@
 let reservas = [];
 let todasAsReservas = [...reservas]; // Cache em memória das reservas confirmadas no servidor
 let reservasOcupadas = [];
+let ambientesUnsubscribe = null;
 let limitesAgendamentos = {};
 let disponibilidadeCarregada = false;
 let usuarioLogado = null;
@@ -247,6 +248,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!adminPanelAtLoad) carregarAmbientesPublicos();
     carregarReservasDisponibilidade();
     window.addEventListener('focus', carregarReservasDisponibilidade);
+    window.addEventListener('focus', carregarAmbientesPublicos);
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) carregarReservasDisponibilidade();
     });
@@ -397,6 +399,16 @@ window.addEventListener('DOMContentLoaded', () => {
                 window.techAgendaFirebaseAdmin = false;
                 atualizarVisibilidadeMenuAdmin(false);
                 atualizarInterfaceUsuario();
+                try {
+                    await apiReservasUsuario('linkPending', {}, firebaseUser);
+                } catch (error) {
+                    console.error('Não foi possível vincular as reservas pendentes deste usuário:', error);
+                    await mostrarDialogoTechAgenda({
+                        tipo: 'aviso',
+                        titulo: 'Reservas pendentes',
+                        mensagem: 'Não foi possível vincular suas reservas pendentes nesta tentativa. Atualize a página ou tente novamente mais tarde.'
+                    });
+                }
                 if (secaoPendenteAposLogin === 'minhas-reservas' ||
                     window.sessionStorage.getItem('techagenda:pending-section') === 'minhas-reservas') {
                     secaoPendenteAposLogin = null;
@@ -457,6 +469,16 @@ function atualizarVisibilidadeMenuAdmin(visible) {
         });
     const listButton = document.getElementById('btn-confirmacao-lista');
     if (listButton) listButton.hidden = !visible;
+    const responsibleField = document.getElementById('campo-email-responsavel');
+    const responsibleEmail = document.getElementById('email-responsavel');
+    if (responsibleField) {
+        responsibleField.hidden = !visible;
+        responsibleField.style.display = visible ? '' : 'none';
+    }
+    if (responsibleEmail) {
+        responsibleEmail.required = visible;
+        if (!visible) responsibleEmail.value = '';
+    }
 }
 
 function mostrarPainelAdminBloqueado(mensagem) {
@@ -620,8 +642,12 @@ async function apiJson(url, options = {}) {
     return body;
 }
 
-async function apiReservasUsuario(action, data = {}) {
-    const firebaseUser = window.firebaseAuth?.currentUser;
+async function apiReservasUsuario(
+    action,
+    data = {},
+    authenticatedUser = window.firebaseAuth?.currentUser
+) {
+    const firebaseUser = authenticatedUser;
     if (!firebaseUser) throw new Error('Entre com sua conta Google para gerenciar suas reservas.');
     const token = await firebaseUser.getIdToken();
     const endpoint = window.techAgendaBackend === 'local'
@@ -681,13 +707,31 @@ function normalizarAmbiente(data) {
 }
 
 async function carregarAmbientesPublicos() {
-    if (window.techAgendaAdminSession) return;
     try {
         let ambientes;
-        if (window.firestore && window.db) {
-            const snapshot = await window.firestore.getDocs(
-                window.firestore.collection(window.db, 'ambientes')
+        if (window.firestore?.onSnapshot && window.db) {
+            if (ambientesUnsubscribe) return;
+            ambientesUnsubscribe = window.firestore.onSnapshot(
+                window.firestore.collection(window.db, 'ambientes'),
+                (snapshot) => {
+                    ambientesCadastrados = snapshot.docs.map((ambiente) => normalizarAmbiente({
+                        id: ambiente.id,
+                        ...ambiente.data()
+                    }));
+                    renderizarAmbientes();
+                    atualizarOpcoesAmbiente();
+                    trocarFotoReserva();
+                    carregarGradeHorarios();
+                },
+                (error) => {
+                    ambientesUnsubscribe = null;
+                    console.warn('Não foi possível acompanhar as alterações nos ambientes:', error);
+                }
             );
+            return;
+        }
+        if (window.firestore && window.db) {
+            const snapshot = await window.firestore.getDocs(window.firestore.collection(window.db, 'ambientes'));
             ambientes = snapshot.docs.map((ambiente) => ({
                 id: ambiente.id,
                 ...ambiente.data()
@@ -699,6 +743,7 @@ async function carregarAmbientesPublicos() {
         ambientesCadastrados = ambientes.map(normalizarAmbiente);
         renderizarAmbientes();
         atualizarOpcoesAmbiente();
+        trocarFotoReserva();
         carregarGradeHorarios();
     } catch (error) {
         console.warn("Catálogo compartilhado indisponível; mantendo ambientes existentes nesta sessão:", error);
@@ -889,6 +934,7 @@ async function carregarPainelAdmin() {
             dataReserva: reservation.dataReserva,
             horaInicio: reservation.horaInicio,
             horaFim: reservation.horaFim,
+            segmentos: reservation.segmentos,
             dataInicio: reservation.dataInicio,
             dataFim: reservation.dataFim
         }));
@@ -900,6 +946,8 @@ async function carregarPainelAdmin() {
         renderizarAmbientes();
         renderizarTabelaAdminAmbientes();
         renderizarTabelaAdminReservas();
+        trocarFotoReserva();
+        carregarGradeHorarios();
         mostrarStatusAdmin('', 'sucesso');
     } catch (error) {
         mostrarStatusAdmin(error.message);
@@ -1448,6 +1496,29 @@ function abrirEdicaoReservaUsuario(id) {
     document.getElementById('editar-reserva-data').min = getHojeFormatado();
     document.getElementById('editar-reserva-inicio').value = reservation.horaInicio;
     document.getElementById('editar-reserva-fim').value = reservation.horaFim;
+    const environment = ambientesCadastrados.find((item) =>
+        item.id === reservation.ambienteId || item.nome === reservation.ambiente
+    );
+    const startInput = document.getElementById('editar-reserva-inicio');
+    const endInput = document.getElementById('editar-reserva-fim');
+    const updateTimeLimits = () => {
+        const opening = environment?.abertura || '08:00';
+        const closing = environment?.fechamento || '18:00';
+        const closeMinutes = Number(closing.slice(0, 2)) * 60 + Number(closing.slice(3, 5));
+        const minStart = Number(opening.slice(0, 2)) * 60 + Number(opening.slice(3, 5));
+        const latestStart = Math.max(minStart, closeMinutes - 1);
+        const currentStart = startInput.value || opening;
+        const startMinutes = Number(currentStart.slice(0, 2)) * 60 + Number(currentStart.slice(3, 5));
+        const minEnd = Math.min(closeMinutes, Math.max(minStart, startMinutes + 1));
+        const format = (minutes) =>
+            `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+        startInput.min = opening;
+        startInput.max = format(latestStart);
+        endInput.min = format(minEnd);
+        endInput.max = closing;
+    };
+    startInput.onchange = updateTimeLimits;
+    updateTimeLimits();
     const status = document.getElementById('editar-reserva-status');
     status.textContent = '';
     status.classList.remove('erro');
@@ -1470,6 +1541,8 @@ async function salvarEdicaoReservaUsuario(event) {
         horaInicio: document.getElementById('editar-reserva-inicio').value,
         horaFim: document.getElementById('editar-reserva-fim').value
     };
+    data.diaInteiro = reservation.diaInteiro === true &&
+        data.horaInicio === '08:00' && data.horaFim === '18:00';
     const status = document.getElementById('editar-reserva-status');
     const submit = event.currentTarget.querySelector('button[type="submit"]');
     status.textContent = 'Consultando disponibilidade atual...';
@@ -1482,8 +1555,6 @@ async function salvarEdicaoReservaUsuario(event) {
         );
         const environmentId = reservation.ambienteId || environment?.id || '';
         const limit = Number(availability.limites[environmentId]) || 1;
-        const start = Number(data.horaInicio.slice(0, 2)) * 60 + Number(data.horaInicio.slice(3, 5));
-        const end = Number(data.horaFim.slice(0, 2)) * 60 + Number(data.horaFim.slice(3, 5));
         const sameEnvironment = (item) => (
             environmentId && item.ambienteId
                 ? item.ambienteId === environmentId
@@ -1493,16 +1564,23 @@ async function salvarEdicaoReservaUsuario(event) {
             sameEnvironment(item) && item.dataReserva === reservation.dataReserva &&
             item.horaInicio === reservation.horaInicio && item.horaFim === reservation.horaFim
         );
-        const occupied = availability.reservas.filter((item, index) => {
-            if (index === ownAvailabilityIndex || !sameEnvironment(item) ||
-                item.status === 'cancelada' ||
-                item.dataReserva !== data.dataReserva) return false;
-            const itemStart = Number(item.horaInicio?.slice(0, 2)) * 60 +
-                Number(item.horaInicio?.slice(3, 5));
-            const itemEnd = Number(item.horaFim?.slice(0, 2)) * 60 +
-                Number(item.horaFim?.slice(3, 5));
-            return start < itemEnd && end > itemStart;
-        }).length;
+        const candidateSegments = data.diaInteiro
+            ? [{ horaInicio: '08:00', horaFim: '12:00' }, { horaInicio: '13:00', horaFim: '18:00' }]
+            : [{ horaInicio: data.horaInicio, horaFim: data.horaFim }];
+        const occupied = Math.max(...candidateSegments.map((candidate) =>
+            availability.reservas.filter((item, index) => {
+                if (index === ownAvailabilityIndex || !sameEnvironment(item) ||
+                    item.status === 'cancelada' ||
+                    item.dataReserva !== data.dataReserva) return false;
+                const intervals = Array.isArray(item.segmentos) && item.segmentos.length
+                    ? item.segmentos
+                    : [{ horaInicio: item.horaInicio, horaFim: item.horaFim }];
+                return intervals.some((interval) =>
+                    candidate.horaInicio < interval.horaFim &&
+                    candidate.horaFim > interval.horaInicio
+                );
+            }).length
+        ));
         if (occupied >= limit) {
             throw new Error('O horário escolhido não está mais disponível para este ambiente.');
         }
@@ -1790,9 +1868,33 @@ function normalizarHoraReserva(value) {
 }
 
 function limitesHoraReserva(input) {
-    return input.id === 'hora-inicio'
-        ? { min: '08:00', max: '17:30' }
-        : { min: '08:30', max: '18:00' };
+    const selectAmbiente = typeof document === 'undefined'
+        ? null
+        : document.getElementById('select-ambiente');
+    const ambiente = typeof ambientesCadastrados === 'undefined'
+        ? null
+        : ambientesCadastrados.find((item) => item.nome === selectAmbiente?.value);
+    const abertura = ambiente?.abertura || '08:00';
+    const fechamento = ambiente?.fechamento || '18:00';
+    const toMinutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+    const fromMinutes = (minutes) =>
+        `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+    const minimum = toMinutes(abertura);
+    const maximum = toMinutes(fechamento);
+    if (input.id === 'hora-inicio') {
+        return { min: abertura, max: fromMinutes(Math.max(minimum, maximum - 1)) };
+    }
+    const startInput = typeof document === 'undefined'
+        ? null
+        : document.getElementById('hora-inicio');
+    const selectedStart = normalizarHoraReserva(startInput?.value || '');
+    const minimumEnd = selectedStart
+        ? Math.max(minimum, toMinutes(selectedStart) + 1)
+        : minimum;
+    return {
+        min: fromMinutes(Math.min(minimumEnd, maximum)),
+        max: fechamento
+    };
 }
 
 function lerDataReserva() {
@@ -1989,14 +2091,12 @@ function criarRelogioReserva(input) {
     popup.setAttribute('aria-label', `Selecionar horário de ${input.id === 'hora-inicio' ? 'início' : 'término'}`);
 
     const valorAtual = normalizarHoraReserva(input.value);
+    const limits = limitesHoraReserva(input);
     const state = {
-        hora: valorAtual ? Number(valorAtual.slice(0, 2)) : 8,
-        minuto: valorAtual ? Number(valorAtual.slice(3, 5)) : 0,
+        hora: valorAtual ? Number(valorAtual.slice(0, 2)) : Number(limits.min.slice(0, 2)),
+        minuto: valorAtual ? Number(valorAtual.slice(3, 5)) : Number(limits.min.slice(3, 5)),
         alterado: false
     };
-    const limits = limitesHoraReserva(input);
-    const fallbackMinute = input.id === 'hora-fim' ? 30 : 0;
-    if (!valorAtual) state.minuto = fallbackMinute;
     state.hora = Math.max(
         Number(limits.min.slice(0, 2)),
         Math.min(Number(limits.max.slice(0, 2)), state.hora)
@@ -2027,6 +2127,7 @@ function criarRelogioReserva(input) {
     const apply = criarBotaoSeletor('Aplicar horário', 'custom-picker-apply', () => {
         if (!state.alterado) return;
         input.value = `${String(state.hora).padStart(2, '0')}:${String(state.minuto).padStart(2, '0')}`;
+        document.getElementById('btn-dia-inteiro')?.setAttribute('aria-pressed', 'false');
         input.removeAttribute('aria-invalid');
         fecharSeletorReserva();
         input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -2265,8 +2366,63 @@ function garantirDataInicialReserva() {
 // Chamado ao trocar o ambiente no select da tela de Reserva
 function aoMudarAmbiente() {
     trocarFotoReserva();
-    limparAlertaReserva();
+    const ambiente = ambientesCadastrados.find((item) =>
+        item.nome === document.getElementById('select-ambiente')?.value
+    );
+    const diaInteiro = document.getElementById('btn-dia-inteiro');
+    if (diaInteiro?.getAttribute('aria-pressed') === 'true' &&
+        (!ambiente || ambiente.abertura > '08:00' || ambiente.fechamento < '18:00')) {
+        diaInteiro.setAttribute('aria-pressed', 'false');
+        document.getElementById('hora-inicio').value = '';
+        document.getElementById('hora-fim').value = '';
+        mostrarAlertaReserva(
+            'erro',
+            'Este ambiente não comporta o período do dia inteiro, das 08:00 às 18:00.'
+        );
+    } else {
+        limparAlertaReserva();
+    }
     carregarGradeHorarios();
+    aoMudarHorarioManual();
+}
+
+function alternarDiaInteiro() {
+    const button = document.getElementById('btn-dia-inteiro');
+    const inputInicio = document.getElementById('hora-inicio');
+    const inputFim = document.getElementById('hora-fim');
+    const dataReserva = lerDataReserva() || getHojeFormatado();
+    const ambiente = ambientesCadastrados.find((item) =>
+        item.nome === document.getElementById('select-ambiente')?.value
+    );
+    if (!button || !inputInicio || !inputFim) return;
+
+    if (button.getAttribute('aria-pressed') === 'true') {
+        button.setAttribute('aria-pressed', 'false');
+        inputInicio.value = '';
+        inputFim.value = '';
+        sincronizarCamposLegados(dataReserva, '', '');
+        limparAlertaReserva();
+        carregarGradeHorarios();
+        return;
+    }
+
+    const diaSemana = new Date(`${dataReserva}T00:00:00`).getDay();
+    if (!ambiente || !ambiente.ativo || ambiente.abertura > '08:00' ||
+        ambiente.fechamento < '18:00' || !ambiente.diasDisponiveis.includes(diaSemana)) {
+        mostrarAlertaReserva(
+            'erro',
+            'Este ambiente não comporta o período do dia inteiro, das 08:00 às 18:00.'
+        );
+        return;
+    }
+
+    button.setAttribute('aria-pressed', 'true');
+    inputInicio.value = '08:00';
+    inputFim.value = '18:00';
+    inputInicio.removeAttribute('aria-invalid');
+    inputFim.removeAttribute('aria-invalid');
+    sincronizarCamposLegados(dataReserva, '08:00', '18:00');
+    aoMudarHorarioManual();
 }
 
 // Chamado ao alterar a data no date picker
@@ -2307,6 +2463,8 @@ function aoMudarHorarioManual() {
 
     const horaInicio = normalizarHoraReserva(inputInicio.value);
     const horaFim = normalizarHoraReserva(inputFim.value);
+    const diaInteiro = document.getElementById('btn-dia-inteiro')
+        ?.getAttribute('aria-pressed') === 'true';
     if ((inputInicio.value && !horaInicio) || (inputFim.value && !horaFim)) {
         inputInicio.setAttribute('aria-invalid', String(Boolean(inputInicio.value && !horaInicio)));
         inputFim.setAttribute('aria-invalid', String(Boolean(inputFim.value && !horaFim)));
@@ -2335,8 +2493,8 @@ function aoMudarHorarioManual() {
     const dataReserva = inputData ? (lerDataReserva() || getHojeFormatado()) : getHojeFormatado();
     const ambiente = selectAmbiente ? selectAmbiente.value : "Biblioteca";
     const ambienteConfig = ambientesCadastrados.find((item) => item.nome === ambiente);
-    const horaAbertura = ambienteConfig?.abertura > '08:00' ? ambienteConfig.abertura : '08:00';
-    const horaFechamento = ambienteConfig?.fechamento < '18:00' ? ambienteConfig.fechamento : '18:00';
+    const horaAbertura = ambienteConfig?.abertura || '08:00';
+    const horaFechamento = ambienteConfig?.fechamento || '18:00';
 
     // Sincroniza campos ocultos legados
     sincronizarCamposLegados(dataReserva, horaInicio, horaFim);
@@ -2353,13 +2511,13 @@ function aoMudarHorarioManual() {
         return;
     }
 
-    if (reservaCruzaIntervaloAlmoco(horaInicio, horaFim)) {
+    if (!diaInteiro && reservaCruzaIntervaloAlmoco(horaInicio, horaFim)) {
         mostrarAlertaReserva("erro", "O horário de almoço (12h às 13h) não pode ser reservado.");
         atualizarDestaqueSlots(horaInicio, horaFim);
         return;
     }
 
-    // 2. Validação de horário fora do expediente (08:00 às 18:00)
+    // 2. Validação de horário fora do expediente configurado para o ambiente
     if (horaInicio < horaAbertura || horaFim > horaFechamento) {
         mostrarAlertaReserva("aviso", `🕒 Este ambiente funciona das ${horaAbertura} às ${horaFechamento}. Escolha dentro do expediente.`);
         atualizarDestaqueSlots(horaInicio, horaFim);
@@ -2385,7 +2543,12 @@ function aoMudarHorarioManual() {
     }
 
     // 4. Verificação em tempo real de conflito com reservas existentes
-    const conflito = verificarConflito(ambiente, dataReserva, horaInicio, horaFim);
+    const segmentos = diaInteiro
+        ? [{ horaInicio: '08:00', horaFim: '12:00' }, { horaInicio: '13:00', horaFim: '18:00' }]
+        : [{ horaInicio, horaFim }];
+    const conflito = segmentos.map((segment) =>
+        verificarConflito(ambiente, dataReserva, segment.horaInicio, segment.horaFim)
+    ).find(Boolean);
     if (conflito) {
         mostrarAlertaReserva("erro", conflito.mensagem);
     } else {
@@ -2485,6 +2648,32 @@ function extrairIntervaloReserva(res) {
     return null;
 }
 
+function intervalosParaDisponibilidade(reserva) {
+    const base = extrairIntervaloReserva(reserva);
+    if (!base) return [];
+    if (!Array.isArray(reserva.segmentos) || !reserva.segmentos.length) return [base];
+    const validSegments = reserva.segmentos.filter((segment) =>
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(segment?.horaInicio || '') &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(segment?.horaFim || '') &&
+        segment.horaInicio < segment.horaFim
+    );
+    if (validSegments.length !== reserva.segmentos.length) return [base];
+    return validSegments.map((segment) => {
+            const [year, month, day] = base.dataStr.split('-').map(Number);
+            const [startHour, startMinute] = segment.horaInicio.split(':').map(Number);
+            const [endHour, endMinute] = segment.horaFim.split(':').map(Number);
+            const start = new Date(year, month - 1, day, startHour, startMinute);
+            const end = new Date(year, month - 1, day, endHour, endMinute);
+            return {
+                ...base,
+                inicio: start,
+                fim: end,
+                horaInicio: segment.horaInicio,
+                horaFim: segment.horaFim
+            };
+        });
+}
+
 // Verifica se um determinado período de agendamento sobrepõe alguma reserva já existente
 function verificarConflito(ambiente, dataReserva, horaInicio, horaFim) {
     if (!ambiente || !dataReserva || !horaInicio || !horaFim) return null;
@@ -2516,9 +2705,10 @@ function contarReservasSobrepostas(configuracaoAmbiente, dataReserva, horaInicio
         if (['cancelada', 'concluida', 'concluída', 'concluído', 'concluido',
             'completed', 'finalizada', 'finalizado'].includes(String(item.status).toLocaleLowerCase('pt-BR')) ||
             (item.ambienteId !== configuracaoAmbiente.id && !nomesAssociados.includes(item.ambiente))) return false;
-        const info = extrairIntervaloReserva(item);
-        return info && info.dataStr === dataReserva &&
-            novoInicio < info.fim && novoFim > info.inicio;
+        return intervalosParaDisponibilidade(item).some((interval) =>
+            interval.dataStr === dataReserva &&
+            novoInicio < interval.fim && novoFim > interval.inicio
+        );
     }).length;
 }
 
@@ -2563,7 +2753,7 @@ function carregarGradeHorarios() {
         return;
     }
     const minutoInicial = Math.max(horaEmMinutos(ambienteConfig.abertura), 8 * 60);
-    const minutoFinal = Math.min(horaEmMinutos(ambienteConfig.fechamento), 18 * 60);
+    const minutoFinal = horaEmMinutos(ambienteConfig.fechamento);
     const grupos = [
         { nome: '🌅 Turno da Manhã', slots: [] },
         { nome: '🌇 Turno da Tarde', slots: [] }
@@ -2693,6 +2883,7 @@ function selecionarSlotGrade(inicioStr, fimStr) {
     const inputData = document.getElementById('data-reserva');
 
     if (inputInicio && inputFim) {
+        document.getElementById('btn-dia-inteiro')?.setAttribute('aria-pressed', 'false');
         inputInicio.value = inicioStr;
         inputFim.value = fimStr;
 
@@ -2726,13 +2917,31 @@ async function salvarReserva() {
     const inputData = document.getElementById('data-reserva');
     const inputInicio = document.getElementById('hora-inicio');
     const inputFim = document.getElementById('hora-fim');
+    const adminCreation = temAcessoAdministrativo();
+    const inputResponsavel = document.getElementById('email-responsavel');
 
     const ambiente = selectAmbiente ? selectAmbiente.value : "Biblioteca";
     const motivo = inputMotivo ? inputMotivo.value.trim() : "";
     const dataReserva = inputData ? lerDataReserva() : "";
     const horaInicio = inputInicio ? inputInicio.value : "";
     const horaFim = inputFim ? inputFim.value : "";
+    const diaInteiro = document.getElementById('btn-dia-inteiro')
+        ?.getAttribute('aria-pressed') === 'true';
+    const responsavelEmail = adminCreation && inputResponsavel
+        ? inputResponsavel.value.trim().toLowerCase()
+        : '';
     const ambienteConfig = ambientesCadastrados.find((item) => item.nome === ambiente);
+
+    if (adminCreation && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(responsavelEmail) ||
+        responsavelEmail.length > 254)) {
+        mostrarAlertaReserva("erro", "Informe um e-mail válido para o responsável.");
+        return;
+    }
+    if (adminCreation && responsavelEmail ===
+        String(firebaseUser.email || usuarioLogado.email || '').trim().toLowerCase()) {
+        mostrarAlertaReserva("erro", "Não é permitido realizar uma reserva para a própria conta administrativa.");
+        return;
+    }
 
     // 2. Validação de preenchimento dos campos obrigatórios
     if (!ambienteConfig || !ambienteConfig.ativo || !dataReserva || !horaInicio || !horaFim) {
@@ -2761,15 +2970,17 @@ async function salvarReserva() {
         return;
     }
 
-    if (reservaCruzaIntervaloAlmoco(horaInicio, horaFim)) {
+    if (!diaInteiro && reservaCruzaIntervaloAlmoco(horaInicio, horaFim)) {
         mostrarAlertaReserva("erro", "O horário de almoço (12h às 13h) não pode ser reservado.");
         return;
     }
 
-    // 5. Validação de expediente CT (08:00 às 18:00)
-    if (horaInicio < ambienteConfig.abertura || horaFim > ambienteConfig.fechamento ||
-        horaInicio < '08:00' || horaFim > '18:00') {
+    if (horaInicio < ambienteConfig.abertura || horaFim > ambienteConfig.fechamento) {
         mostrarAlertaReserva("erro", `🕒 Horário inválido: este ambiente funciona das ${ambienteConfig.abertura} às ${ambienteConfig.fechamento}.`);
+        return;
+    }
+    if (diaInteiro && (ambienteConfig.abertura > '08:00' || ambienteConfig.fechamento < '18:00')) {
+        mostrarAlertaReserva("erro", "Este ambiente não comporta o período do dia inteiro, das 08:00 às 18:00.");
         return;
     }
 
@@ -2790,7 +3001,12 @@ async function salvarReserva() {
     }
 
     // 7. Validação estrita de conflito com reservas existentes
-    const conflito = verificarConflito(ambiente, dataReserva, horaInicio, horaFim);
+    const segmentos = diaInteiro
+        ? [{ horaInicio: '08:00', horaFim: '12:00' }, { horaInicio: '13:00', horaFim: '18:00' }]
+        : [{ horaInicio, horaFim }];
+    const conflito = segmentos.map((segment) =>
+        verificarConflito(ambiente, dataReserva, segment.horaInicio, segment.horaFim)
+    ).find(Boolean);
     if (conflito) {
         mostrarAlertaReserva("erro", conflito.mensagem);
         return;
@@ -2802,8 +3018,9 @@ async function salvarReserva() {
     const dataFormatada = `${formatarDataBR(dataReserva)} das ${horaInicio} às ${horaFim}`;
 
     const novaReserva = {
-        usuario: usuarioLogado.nome,
-        usuarioUid: firebaseUser.uid,
+        usuario: adminCreation ? responsavelEmail : usuarioLogado.nome,
+        usuarioEmail: adminCreation ? responsavelEmail : (usuarioLogado.email || firebaseUser.email || ''),
+        usuarioUid: adminCreation ? null : firebaseUser.uid,
         ambienteId: ambienteConfig.id,
         ambiente: ambiente,
         motivo: motivo || "Agendamento de ambiente",
@@ -2813,6 +3030,13 @@ async function salvarReserva() {
         dataReserva: dataReserva,
         horaInicio: horaInicio,
         horaFim: horaFim,
+        ...(diaInteiro ? {
+            diaInteiro: true,
+            segmentos: [
+                { horaInicio: '08:00', horaFim: '12:00' },
+                { horaInicio: '13:00', horaFim: '18:00' }
+            ]
+        } : {}),
         dataOrdenacao: new Date(inicioISO),
         criadoEm: new Date().toISOString()
     };
@@ -2825,18 +3049,35 @@ async function salvarReserva() {
 
     try {
         const reservationData = {
-                ambienteId: ambienteConfig.id,
-                dataReserva,
-                horaInicio,
-                horaFim,
-                motivo
+            ambienteId: ambienteConfig.id,
+            dataReserva,
+            horaInicio,
+            horaFim,
+            motivo,
+            ...(diaInteiro ? { diaInteiro: true } : {}),
+            ...(adminCreation ? { responsavelEmail } : {})
         };
-        const token = await firebaseUser.getIdToken();
-        const savedReservation = await apiJson('/.netlify/functions/reservations', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-            body: JSON.stringify(reservationData)
-        });
+        let savedReservation;
+        if (adminCreation && window.techAgendaBackend === 'local') {
+            savedReservation = await apiJson('/api/admin/reservas', {
+                method: 'POST',
+                body: JSON.stringify(reservationData)
+            });
+        } else if (adminCreation) {
+            savedReservation = await apiNetlifyAdmin('createReservationForUser', {
+                data: reservationData
+            });
+        } else {
+            const token = await firebaseUser.getIdToken();
+            const endpoint = window.techAgendaBackend === 'local'
+                ? '/api/reservas'
+                : '/.netlify/functions/reservations';
+            savedReservation = await apiJson(endpoint, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: JSON.stringify(reservationData)
+            });
+        }
         novaReserva.id = savedReservation.id;
 
         // Atualiza o cache em memória somente após a confirmação no servidor.
@@ -2848,13 +3089,16 @@ async function salvarReserva() {
             status: 'ativa',
             dataReserva: novaReserva.dataReserva,
             horaInicio: novaReserva.horaInicio,
-            horaFim: novaReserva.horaFim
+            horaFim: novaReserva.horaFim,
+            segmentos: novaReserva.segmentos
         });
 
         // Limpa formulário
         if (inputMotivo) inputMotivo.value = "";
         if (inputInicio) inputInicio.value = "";
         if (inputFim) inputFim.value = "";
+        document.getElementById('btn-dia-inteiro')?.setAttribute('aria-pressed', 'false');
+        if (adminCreation && inputResponsavel) inputResponsavel.value = "";
         limparAlertaReserva();
 
         // Atualiza a tabela de reservas e a grade
@@ -2954,6 +3198,7 @@ async function atualizarTabela() {
             dataReserva: reservation.dataReserva,
             horaInicio: reservation.horaInicio,
             horaFim: reservation.horaFim,
+            segmentos: reservation.segmentos,
             dataInicio: reservation.dataInicio,
             dataFim: reservation.dataFim
         }));

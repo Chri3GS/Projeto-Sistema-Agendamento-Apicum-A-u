@@ -36,6 +36,15 @@ function toReservationAvailability(data) {
         ...(dataReserva ? { dataReserva } : {}),
         ...(horaInicio ? { horaInicio } : {}),
         ...(horaFim ? { horaFim } : {}),
+        ...(Array.isArray(data.segmentos) ? {
+            segmentos: data.segmentos
+                .filter((segment) => typeof segment?.horaInicio === 'string' &&
+                    typeof segment?.horaFim === 'string')
+                .map((segment) => ({
+                    horaInicio: segment.horaInicio,
+                    horaFim: segment.horaFim
+                }))
+        } : {}),
         ...(dataInicio ? { dataInicio } : {}),
         ...(dataFim ? { dataFim } : {})
     };

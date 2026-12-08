@@ -39,6 +39,10 @@ test('consulta disponibilidade projetando somente campos de horário e ambiente'
                                         dataReserva: '2026-11-20',
                                         horaInicio: '10:00',
                                         horaFim: '11:00',
+                                        segmentos: [
+                                            { horaInicio: '10:00', horaFim: '10:30' },
+                                            { horaInicio: '10:45', horaFim: '11:00' }
+                                        ],
                                         usuario: 'Ana Silva',
                                         usuarioEmail: 'ana@example.com',
                                         usuarioUid: 'private-uid',
@@ -57,7 +61,7 @@ test('consulta disponibilidade projetando somente campos de horário e ambiente'
 
     assert.deepEqual(selectedFields, [
         'ambienteId', 'ambiente', 'status', 'situacao', 'canceladoEm',
-        'dataReserva', 'horaInicio', 'horaFim', 'dataInicio', 'dataFim', 'data'
+        'dataReserva', 'horaInicio', 'horaFim', 'dataInicio', 'dataFim', 'data', 'segmentos'
     ]);
     assert.deepEqual(selectedEnvironmentFields, ['nome']);
     assert.deepEqual(availability, {
@@ -67,7 +71,11 @@ test('consulta disponibilidade projetando somente campos de horário e ambiente'
             status: 'ativa',
             dataReserva: '2026-11-20',
             horaInicio: '10:00',
-            horaFim: '11:00'
+            horaFim: '11:00',
+            segmentos: [
+                { horaInicio: '10:00', horaFim: '10:30' },
+                { horaInicio: '10:45', horaFim: '11:00' }
+            ]
         }],
         limites: {
             biblioteca: 15,

@@ -37,6 +37,11 @@ function createHandler(
                     return sendJson(200, { ok: true });
                 case 'listReservations':
                     return sendJson(200, await store.listReservations());
+                case 'createReservationForUser':
+                    return sendJson(201, await store.createAdminReservation(
+                        request.data,
+                        session.uid
+                    ));
                 case 'saveEnvironment':
                     return sendJson(200, await store.saveEnvironment(
                         request.data,

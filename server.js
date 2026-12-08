@@ -306,6 +306,8 @@ function createAdminServer({
             try {
                 const data = await readJson(request);
                 switch (data.action) {
+                    case 'linkPending':
+                        return sendJson(response, 200, await firebaseStore.linkPendingReservations(token));
                     case 'list':
                         return sendJson(response, 200, await firebaseStore.listUserReservations(token));
                     case 'update':
@@ -437,6 +439,13 @@ function createAdminServer({
                 }
                 if (pathname === '/api/admin/reservas' && request.method === 'GET') {
                     return sendJson(response, 200, await firebaseStore.listReservations());
+                }
+                if (pathname === '/api/admin/reservas' && request.method === 'POST') {
+                    const created = await firebaseStore.createAdminReservation(
+                        await readJson(request),
+                        actor
+                    );
+                    return sendJson(response, 201, created);
                 }
                 const notificationMatch = pathname.match(/^\/api\/admin\/notificacoes\/([^/]+)\/lida$/);
                 if (notificationMatch && request.method === 'PATCH') {

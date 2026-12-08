@@ -326,6 +326,46 @@ button {
     gap: 12px;
 }
 
+.btn-dia-inteiro {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: -2px 0 12px;
+    padding: 8px 12px;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 8px;
+    background: #f8fafc;
+    color: var(--primary-blue);
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    transition: 0.2s;
+}
+
+.btn-dia-inteiro:hover,
+.btn-dia-inteiro:focus-visible {
+    border-color: var(--primary-blue);
+    background: #fff;
+    outline: none;
+}
+
+.btn-dia-inteiro[aria-pressed="true"] {
+    border-color: var(--primary-blue);
+    background: var(--primary-blue);
+    color: #fff;
+}
+
+.btn-dia-inteiro svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+}
+
 .custom-reservation-picker {
     position: fixed;
     z-index: 1600;

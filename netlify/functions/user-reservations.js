@@ -32,6 +32,8 @@ function createHandler(runtimeProvider = getRuntime) {
             const request = parseJson(event);
             const { store } = runtimeProvider();
             switch (request.action) {
+                case 'linkPending':
+                    return sendJson(200, await store.linkPendingReservations(token));
                 case 'list':
                     return sendJson(200, await store.listUserReservations(token));
                 case 'update':

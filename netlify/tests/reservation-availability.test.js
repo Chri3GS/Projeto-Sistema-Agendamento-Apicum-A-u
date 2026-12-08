@@ -27,7 +27,11 @@ test('disponibiliza somente dados mínimos de horários, sem identificadores pes
                         status: 'ativa',
                         dataReserva: '2026-11-20',
                         horaInicio: '10:00',
-                        horaFim: '11:00'
+                        horaFim: '11:00',
+                        segmentos: [
+                            { horaInicio: '10:00', horaFim: '10:30' },
+                            { horaInicio: '10:45', horaFim: '11:00' }
+                        ]
                     }],
                     limites: { 'sala-01': 1 }
                 };
@@ -46,7 +50,11 @@ test('disponibiliza somente dados mínimos de horários, sem identificadores pes
             status: 'ativa',
             dataReserva: '2026-11-20',
             horaInicio: '10:00',
-            horaFim: '11:00'
+            horaFim: '11:00',
+            segmentos: [
+                { horaInicio: '10:00', horaFim: '10:30' },
+                { horaInicio: '10:45', horaFim: '11:00' }
+            ]
         }],
         limites: { 'sala-01': 1 }
     });

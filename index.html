@@ -121,6 +121,14 @@
                                     aria-controls="reserva-time-picker" onchange="aoMudarHorarioManual()">
                             </div>
                         </div>
+                        <button type="button" class="btn-dia-inteiro" id="btn-dia-inteiro"
+                            aria-pressed="false" onclick="alternarDiaInteiro()">
+                            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <rect x="3" y="5" width="18" height="16" rx="2"></rect>
+                                <path d="M16 3v4M8 3v4M3 10h18"></path>
+                            </svg>
+                            Dia inteiro
+                        </button>
 
                         <!-- Inputs legados mantidos ocultos para compatibilidade integral de IDs -->
                         <input type="hidden" id="data-inicio">
@@ -129,6 +137,12 @@
                         <div class="form-group">
                             <label for="motivo">Motivo da reserva</label>
                             <input type="text" id="motivo" placeholder="Ex: Aula de Redes, Grupo de Estudos">
+                        </div>
+
+                        <div class="form-group" id="campo-email-responsavel" hidden style="display: none;">
+                            <label for="email-responsavel">E-mail do responsável</label>
+                            <input type="email" id="email-responsavel" placeholder="Digite o e-mail da pessoa"
+                                maxlength="254" autocomplete="email">
                         </div>
 
                         <div id="alerta-reserva" class="alerta-reserva" style="display: none;"></div>
@@ -516,8 +530,8 @@
         <form id="form-editar-reserva-usuario" class="user-reservation-edit-form" onsubmit="salvarEdicaoReservaUsuario(event)">
             <input id="editar-reserva-id" type="hidden">
             <label>Data<input id="editar-reserva-data" type="date" required></label>
-            <label>Início<input id="editar-reserva-inicio" type="time" min="08:00" max="17:30" step="1800" required></label>
-            <label>Término<input id="editar-reserva-fim" type="time" min="08:30" max="18:00" step="1800" required></label>
+            <label>Início<input id="editar-reserva-inicio" type="time" step="60" required></label>
+            <label>Término<input id="editar-reserva-fim" type="time" step="60" required></label>
             <p id="editar-reserva-status" class="user-reservations-status" role="status" aria-live="polite"></p>
             <div class="user-reservation-edit-actions">
                 <button class="btn-primary" type="submit">Salvar alteração</button>
@@ -529,7 +543,7 @@
 <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
         import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
-        import { getFirestore, collection, getDocs, query, orderBy, doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+        import { getFirestore, collection, getDocs, onSnapshot, query, orderBy, doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
         import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-functions.js";
 
         // Suas credenciais reais extraídas do painel do seu projeto
@@ -551,7 +565,7 @@
 
         // Compartilha com o seu arquivo script.js externo
         window.db = db;
-        window.firestore = { collection, getDocs, query, orderBy, doc, getDoc, setDoc, serverTimestamp };
+        window.firestore = { collection, getDocs, onSnapshot, query, orderBy, doc, getDoc, setDoc, serverTimestamp };
         window.firebaseFunctions = functions;
         window.firebaseFunctionsApi = { httpsCallable };
         window.firebaseAuth = auth;

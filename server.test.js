@@ -125,12 +125,19 @@ test('somente o ID Token Google do UID autorizado cria sessão e libera o painel
         reservas: [],
         resumo: { ambientes: 0, reservas: 0, ativas: 0 }
     };
+    let adminReservationInput;
+    let adminReservationActor;
     const server = createAdminServer({
         adminUid: 'uid-admin',
         firebaseAuth: createAuth(),
         firebaseStore: {
             async getDashboard() { return dashboard; },
-            async listReservations() { return [{ id: 'reservation-1', usuario: 'Ana' }]; }
+            async listReservations() { return [{ id: 'reservation-1', usuario: 'Ana' }]; },
+            async createAdminReservation(input, actor) {
+                adminReservationInput = input;
+                adminReservationActor = actor;
+                return { id: 'admin-created-reservation' };
+            }
         }
     });
     await withServer(server, async (baseUrl) => {
@@ -178,6 +185,35 @@ test('somente o ID Token Google do UID autorizado cria sessão e libera o painel
         assert.deepEqual(await protectedReservations.json(), [
             { id: 'reservation-1', usuario: 'Ana' }
         ]);
+        const reservationInput = {
+            ambienteId: 'biblioteca',
+            dataReserva: '2026-11-20',
+            horaInicio: '10:00',
+            horaFim: '11:00',
+            responsavelEmail: 'person@example.com'
+        };
+        const deniedCreation = await fetch(`${baseUrl}/api/admin/reservas`, {
+            method: 'POST',
+            headers: {
+                Origin: baseUrl,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(reservationInput)
+        });
+        assert.equal(deniedCreation.status, 401);
+        const adminCreation = await fetch(`${baseUrl}/api/admin/reservas`, {
+            method: 'POST',
+            headers: {
+                Origin: baseUrl,
+                Cookie: cookie,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(reservationInput)
+        });
+        assert.equal(adminCreation.status, 201);
+        assert.deepEqual(await adminCreation.json(), { id: 'admin-created-reservation' });
+        assert.deepEqual(adminReservationInput, reservationInput);
+        assert.equal(adminReservationActor, 'uid-admin');
 
         const logout = await fetch(`${baseUrl}/api/admin/logout`, {
             method: 'POST',
@@ -570,7 +606,7 @@ test('parser de reservas entende o formato de data usado pelo backend', () => {
     assert.equal(interval.horaFim, '09:00');
 });
 
-test('os seletores personalizados aceitam datas e minutos livres sem abrir mão dos limites', () => {
+test('os seletores personalizados usam dinamicamente o expediente e mantêm término posterior', () => {
     const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
     const dateStart = script.indexOf('function normalizarDataReserva(value)');
     const timeStart = script.indexOf('function normalizarHoraReserva(value)', dateStart);
@@ -579,9 +615,24 @@ test('os seletores personalizados aceitam datas e minutos livres sem abrir mão 
     assert.ok(dateStart >= 0 && timeStart > dateStart && limitsStart > timeStart);
     assert.ok(readDateStart > limitsStart, 'encontrou a leitura dos limites');
 
-    const helpers = vm.runInNewContext(
-        `${script.slice(dateStart, timeStart)}\n${script.slice(timeStart, limitsStart)}\n${script.slice(limitsStart, readDateStart)}; ({ normalizarDataReserva, normalizarHoraReserva, limitesHoraReserva });`
+    const elements = {
+        'select-ambiente': { value: 'Biblioteca' },
+        'hora-inicio': { value: '19:00' }
+    };
+    const environments = [{
+        nome: 'Biblioteca',
+        abertura: '08:00',
+        fechamento: '22:00'
+    }];
+    const context = {
+        document: { getElementById: (id) => elements[id] || null },
+        ambientesCadastrados: environments
+    };
+    vm.runInNewContext(
+        `${script.slice(dateStart, timeStart)}\n${script.slice(timeStart, limitsStart)}\n${script.slice(limitsStart, readDateStart)}; ({ normalizarDataReserva, normalizarHoraReserva, limitesHoraReserva });`,
+        context
     );
+    const helpers = context;
 
     assert.equal(helpers.normalizarDataReserva('20/11/2026'), '2026-11-20');
     assert.equal(helpers.normalizarDataReserva('20112026'), '2026-11-20');
@@ -589,8 +640,64 @@ test('os seletores personalizados aceitam datas e minutos livres sem abrir mão 
     assert.equal(helpers.normalizarHoraReserva('14:37'), '14:37');
     assert.equal(helpers.normalizarHoraReserva('1437'), '14:37');
     assert.equal(helpers.normalizarHoraReserva('24:00'), '');
-    assert.equal(helpers.limitesHoraReserva({ id: 'hora-inicio' }).max, '17:30');
-    assert.equal(helpers.limitesHoraReserva({ id: 'hora-fim' }).min, '08:30');
+    assert.equal(helpers.limitesHoraReserva({ id: 'hora-inicio' }).max, '21:59');
+    assert.equal(helpers.limitesHoraReserva({ id: 'hora-fim' }).min, '19:01');
+    assert.equal(helpers.limitesHoraReserva({ id: 'hora-fim' }).max, '22:00');
+    environments[0].fechamento = '18:00';
+    assert.equal(helpers.limitesHoraReserva({ id: 'hora-inicio' }).max, '17:59');
+});
+
+test('Dia inteiro preenche os períodos, pode ser desmarcado e rejeita ambientes incompatíveis', () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const start = script.indexOf('function alternarDiaInteiro()');
+    const end = script.indexOf('// Chamado ao alterar a data', start);
+    assert.ok(start >= 0 && end > start, 'encontrou o seletor de dia inteiro');
+
+    const elements = {
+        'btn-dia-inteiro': {
+            pressed: 'false',
+            getAttribute() { return this.pressed; },
+            setAttribute(name, value) { if (name === 'aria-pressed') this.pressed = value; }
+        },
+        'hora-inicio': { value: '', removeAttribute() {} },
+        'hora-fim': { value: '', removeAttribute() {} },
+        'select-ambiente': { value: 'Biblioteca' }
+    };
+    const calls = { alert: '', grade: 0, validation: 0 };
+    const environment = {
+        nome: 'Biblioteca',
+        ativo: true,
+        abertura: '08:00',
+        fechamento: '22:00',
+        diasDisponiveis: [0, 1, 2, 3, 4, 5, 6]
+    };
+    const toggle = vm.runInNewContext(`${script.slice(start, end)}; alternarDiaInteiro;`, {
+        document: { getElementById: (id) => elements[id] || null },
+        ambientesCadastrados: [environment],
+        lerDataReserva: () => '2026-11-20',
+        getHojeFormatado: () => '2026-11-17',
+        sincronizarCamposLegados() {},
+        limparAlertaReserva() {},
+        carregarGradeHorarios() { calls.grade += 1; },
+        aoMudarHorarioManual() { calls.validation += 1; },
+        mostrarAlertaReserva(_type, message) { calls.alert = message; },
+        Date
+    });
+    toggle();
+
+    assert.equal(elements['btn-dia-inteiro'].pressed, 'true');
+    assert.equal(elements['hora-inicio'].value, '08:00');
+    assert.equal(elements['hora-fim'].value, '18:00');
+    assert.equal(calls.validation, 1);
+    toggle();
+    assert.equal(elements['btn-dia-inteiro'].pressed, 'false');
+    assert.equal(elements['hora-inicio'].value, '');
+    assert.equal(elements['hora-fim'].value, '');
+
+    environment.abertura = '09:00';
+    toggle();
+    assert.equal(elements['btn-dia-inteiro'].pressed, 'false');
+    assert.match(calls.alert, /não comporta o período do dia inteiro/);
 });
 
 test('a grade mostra somente manhã e tarde e não oferece o horário de almoço', () => {
@@ -614,33 +721,36 @@ test('a grade mostra somente manhã e tarde e não oferece o horário de almoço
         'hora-inicio': { value: '' },
         'hora-fim': { value: '' }
     };
-    const render = vm.runInNewContext(
+    const environment = {
+        id: 'biblioteca',
+        nome: 'Biblioteca',
+        ativo: true,
+        diasDisponiveis: [5],
+        abertura: '08:00',
+        fechamento: '18:00'
+    };
+    const context = {
+        document: { getElementById: (id) => elements[id] || null },
+        ambientesCadastrados: [environment],
+        Date,
+        getHojeFormatado: () => '2026-11-17',
+        formatarDataBR: (date) => date,
+        horaEmMinutos: (time) => {
+            const [hours, minutes] = time.split(':').map(Number);
+            return hours * 60 + minutes;
+        },
+        minutosEmHora: (minutes) =>
+            `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,
+        disponibilidadeCarregada: true,
+        limitesAgendamentos: { biblioteca: 15 },
+        contarReservasSobrepostas: () => 3,
+        verificarConflito: () => null
+    };
+    vm.runInNewContext(
         `${script.slice(normalizeStart, normalizeEnd)}\n${script.slice(readDateStart, readDateEnd)}\n${script.slice(start, end)}; carregarGradeHorarios;`,
-        {
-            document: { getElementById: (id) => elements[id] || null },
-            ambientesCadastrados: [{
-                id: 'biblioteca',
-                nome: 'Biblioteca',
-                ativo: true,
-                diasDisponiveis: [5],
-                abertura: '08:00',
-                fechamento: '18:00'
-            }],
-            Date,
-            getHojeFormatado: () => '2026-11-17',
-            formatarDataBR: (date) => date,
-            horaEmMinutos: (time) => {
-                const [hours, minutes] = time.split(':').map(Number);
-                return hours * 60 + minutes;
-            },
-            minutosEmHora: (minutes) =>
-                `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,
-            disponibilidadeCarregada: true,
-            limitesAgendamentos: { biblioteca: 15 },
-            contarReservasSobrepostas: () => 3,
-            verificarConflito: () => null
-        }
+        context
     );
+    const render = context.carregarGradeHorarios;
 
     render();
 
@@ -651,7 +761,11 @@ test('a grade mostra somente manhã e tarde e não oferece o horário de almoço
     assert.doesNotMatch(html, /Intervalo \/ Transição/);
     assert.doesNotMatch(html, /data-inicio="12:00"[^>]*data-fim="13:00"/);
     assert.match(html, /12 de 15 vagas disponíveis/);
-    assert.match(script, /if \(reservaCruzaIntervaloAlmoco\(horaInicio, horaFim\)\)/);
+    environment.fechamento = '22:00';
+    render();
+    assert.match(elements['container-grade-turnos'].innerHTML, /data-inicio="19:00"[^>]*data-fim="20:00"/);
+    assert.match(elements['container-grade-turnos'].innerHTML, /data-inicio="21:00"[^>]*data-fim="22:00"/);
+    assert.match(script, /if \(!diaInteiro && reservaCruzaIntervaloAlmoco\(horaInicio, horaFim\)\)/);
 });
 
 test('identificação pós-login exibe Usuário sem alterar o tipo interno do perfil', () => {

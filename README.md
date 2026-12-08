@@ -39,13 +39,17 @@ Não faça deploy até configurar e validar as variáveis no Netlify.
 
 As reservas existentes permanecem na coleção `reservas`; não faça importação nem exclusão. As regras do Firestore continuam negando leitura e gravação direta do navegador para `reservas`, `ambientes`, sessões e auditoria. Reservas são criadas por Function com validação do ID Token. Operações administrativas confiáveis usam Firebase Admin no servidor. O painel mantém listagem, filtros, reservas, gerenciamento de ambientes, imagens em Netlify Blobs e consultas existentes ao Firestore.
 
-Os limites de reservas simultâneas são mantidos em `functions/reservation-limits.js`: Biblioteca (15), Laboratório de Informática (20) e demais ambientes (1, incluindo as salas padrão). A alteração deve ser feita somente nessa configuração; ambientes personalizados sem limite explícito ficam limitados a uma reserva simultânea. A disponibilidade pública retorna apenas ambiente, situação e intervalo das reservas, além desses limites, sem dados pessoais.
+Os limites de reservas simultâneas são mantidos em `functions/reservation-limits.js`: Biblioteca (15), Laboratório de Informática (20) e demais ambientes (1, incluindo as salas padrão). A alteração deve ser feita somente nessa configuração; ambientes personalizados sem limite explícito ficam limitados a uma reserva simultânea. Os seletores usam os horários de funcionamento cadastrados para cada ambiente. A disponibilidade pública retorna apenas ambiente, situação e intervalos das reservas, além desses limites, sem dados pessoais.
+
+Reservas da opção **Dia inteiro** mantêm um único documento e a exibição das 08:00 às 18:00, mas registram `segmentos` separados das 08:00 às 12:00 e das 13:00 às 18:00. Assim, o almoço continua bloqueado e ambos os períodos participam da disponibilidade, da capacidade e da verificação de conflitos.
 
 ### Minhas Reservas e notificações
 
 Usuários Google autenticados consultam, alteram e cancelam suas próprias reservas pela Function `user-reservations`. O backend valida o ID Token, usa o UID validado para filtrar e conferir a propriedade e aplica alterações em transação; disponibilidade, capacidade, horário de almoço e conflitos são revalidados no servidor. As notificações são gravadas em `adminNotifications` na mesma transação e ficam disponíveis apenas ao painel administrativo autenticado. As regras do Firestore continuam negando o acesso direto do cliente às reservas e notificações.
 
 Na página **Minhas Reservas**, as reservas são organizadas nas guias Agendadas, Canceladas e Concluídas conforme a situação retornada pelo servidor; períodos encerrados são identificados pelo horário de término, sem alterar os registros no Firestore.
+
+Administradores também podem criar reservas para um e-mail de responsável. O backend usa Firebase Admin para localizar uma conta Google com e-mail verificado e, quando encontrada, grava seu UID em `usuarioUid`. Se ainda não houver conta, a reserva fica com `usuarioUid: null`, o e-mail normalizado em `usuarioEmail`, `criadoPorUid` para rastrear o administrador e `vinculacaoPendente: true`. No primeiro login Google com esse e-mail verificado, uma transação vincula as reservas pendentes ao UID autenticado, atualiza o nome do responsável e registra `vinculadoEm`. O backend deriva identidade somente do ID Token verificado; reservas pendentes continuam ocupando capacidade e sendo consideradas em conflitos pelo e-mail.
 
 Reservas antigas sem `usuarioUid` não são atribuídas a nenhuma conta e não aparecem em **Minhas Reservas**; continuam na Lista administrativa. Não há migração automática nem nova variável de ambiente necessária para esta funcionalidade.
 

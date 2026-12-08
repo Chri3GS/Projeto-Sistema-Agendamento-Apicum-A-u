@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { createAdminStore, StoreError } = require('./admin-store');
 const { reservationLimitFor } = require('./reservation-limits');
 
-function createFirestoreFixture(seedReservations = []) {
+function createFirestoreFixture(seedReservations = [], authOptions = {}) {
     const data = new Map([
         ['ambientes', new Map([
             ['biblioteca', {
@@ -153,19 +153,51 @@ function createFirestoreFixture(seedReservations = []) {
         data.get('reservas').set(`seed-${index}`, { ...reservation });
     });
 
+    const userRecords = new Map(Object.entries(authOptions.users || {}));
+    const adminRecord = {
+        uid: 'admin-uid',
+        email: 'centrotec.apc@gmail.com',
+        emailVerified: true,
+        providerData: [{ providerId: 'google.com' }]
+    };
+    const auth = {
+        async verifyIdToken(token, checkRevoked) {
+            const claims = authOptions.tokens?.[token] || {};
+            return {
+                uid: claims.uid || token,
+                email: claims.email || `${token}@example.com`,
+                email_verified: claims.email_verified !== false,
+                name: claims.name || token,
+                firebase: {
+                    sign_in_provider: claims.sign_in_provider ||
+                        (token === 'not-google' ? 'password' : 'google.com')
+                }
+            };
+        },
+        async getUser(uid) {
+            if (userRecords.has(uid)) return userRecords.get(uid);
+            if (uid === 'admin-uid') return adminRecord;
+            return {
+                uid,
+                email: `${uid}@example.com`,
+                emailVerified: true,
+                displayName: uid,
+                providerData: [{ providerId: 'google.com' }]
+            };
+        },
+        async getUserByEmail(email) {
+            if (email === adminRecord.email) return adminRecord;
+            const user = [...userRecords.values()].find((record) =>
+                record.email?.toLocaleLowerCase('en-US') === email
+            );
+            if (user) return user;
+            throw Object.assign(new Error('User not found.'), { code: 'auth/user-not-found' });
+        }
+    };
     const store = createAdminStore({
         db,
-        auth: {
-            async verifyIdToken(token) {
-                return {
-                    uid: token,
-                    name: token,
-                    firebase: {
-                        sign_in_provider: token === 'not-google' ? 'password' : 'google.com'
-                    }
-                };
-            }
-        },
+        auth,
+        adminUid: 'admin-uid',
         FieldValue: { serverTimestamp: () => new Date() }
     });
     return { data, store };
@@ -333,6 +365,108 @@ test('bloqueia horários no almoço e fora das janelas de funcionamento', async 
             horaFim
         })), (error) => error instanceof StoreError && error.statusCode === 400);
     }
+});
+
+test('respeita o fechamento configurado até 22:00 sem aceitar esse horário em ambientes que fecham às 18:00', async () => {
+    const { store, data } = createFirestoreFixture();
+    data.get('ambientes').get('biblioteca').fechamento = '22:00';
+
+    await create(store, 'evening-user', booking('evening-user', {
+        horaInicio: '19:00',
+        horaFim: '21:00'
+    }));
+    assert.equal(data.get('reservas').size, 1);
+
+    data.get('ambientes').get('biblioteca').fechamento = '18:00';
+    await assert.rejects(
+        create(store, 'late-user', booking('late-user', {
+            horaInicio: '19:00',
+            horaFim: '21:00'
+        })),
+        (error) => error instanceof StoreError && error.statusCode === 400
+    );
+});
+
+test('reserva de dia inteiro grava segmentos sem reservar o intervalo de almoço', async () => {
+    const { store, data } = createFirestoreFixture();
+    const input = booking('full-day-user', {
+        horaInicio: '08:00',
+        horaFim: '18:00',
+        diaInteiro: true
+    });
+
+    await create(store, 'full-day-user', input);
+
+    const [reservation] = data.get('reservas').values();
+    assert.deepEqual(reservation.segmentos, [
+        { horaInicio: '08:00', horaFim: '12:00' },
+        { horaInicio: '13:00', horaFim: '18:00' }
+    ]);
+    const [listedReservation] = await store.listUserReservations('full-day-user');
+    assert.equal(listedReservation.diaInteiro, true);
+    await store.updateUserReservation('generated-1', {
+        dataReserva: bookingDate(8),
+        horaInicio: '08:00',
+        horaFim: '18:00',
+        diaInteiro: true
+    }, 'full-day-user');
+    assert.equal(data.get('reservas').get('generated-1').dataReserva, bookingDate(8));
+    const availability = await store.listReservationAvailability();
+    assert.deepEqual(availability.reservas[0].segmentos, reservation.segmentos);
+});
+
+test('reservas administrativas usam o fechamento dinâmico e persistem os segmentos do dia inteiro', async () => {
+    const { store, data } = createFirestoreFixture();
+    data.get('ambientes').get('biblioteca').fechamento = '22:00';
+
+    await store.createAdminReservation({
+        ...booking('admin', {
+            horaInicio: '19:00',
+            horaFim: '21:00'
+        }),
+        responsavelEmail: 'evening-person@example.com'
+    }, 'admin-uid');
+    await store.createAdminReservation({
+        ...booking('admin', {
+            horaInicio: '08:00',
+            horaFim: '18:00',
+            diaInteiro: true
+        }),
+        responsavelEmail: 'full-day-person@example.com'
+    }, 'admin-uid');
+
+    const reservations = [...data.get('reservas').values()];
+    assert.equal(reservations[0].horaInicio, '19:00');
+    assert.deepEqual(reservations[1].segmentos, [
+        { horaInicio: '08:00', horaFim: '12:00' },
+        { horaInicio: '13:00', horaFim: '18:00' }
+    ]);
+});
+
+test('reserva de dia inteiro respeita funcionamento do ambiente e conflitos em qualquer segmento', async () => {
+    const blockedByAfternoon = existingReservation('full-day-user', {
+        horaInicio: '14:00',
+        horaFim: '15:00'
+    });
+    const { store, data } = createFirestoreFixture([blockedByAfternoon]);
+    await assert.rejects(
+        create(store, 'full-day-user', booking('full-day-user', {
+            horaInicio: '08:00',
+            horaFim: '18:00',
+            diaInteiro: true
+        })),
+        (error) => error instanceof StoreError && error.statusCode === 409
+    );
+
+    data.get('ambientes').get('biblioteca').abertura = '09:00';
+    await assert.rejects(
+        create(store, 'full-day-user', booking('full-day-user', {
+            horaInicio: '08:00',
+            horaFim: '18:00',
+            diaInteiro: true
+        })),
+        (error) => error instanceof StoreError && error.statusCode === 400
+    );
 });
 
 test('lista somente reservas do UID autenticado e não associa reservas legadas sem UID', async () => {
@@ -512,4 +646,245 @@ test('transações simultâneas de alteração não excedem a capacidade do ambi
 
     assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
     assert.equal(results.filter((result) => result.status === 'rejected').length, 1);
+});
+
+test('reserva comum continua pertencendo ao UID autenticado', async () => {
+    const { store, data } = createFirestoreFixture();
+
+    await create(store, 'self-user');
+
+    const [reservation] = data.get('reservas').values();
+    assert.equal(reservation.usuarioUid, 'self-user');
+    assert.equal(reservation.usuarioEmail, 'self-user@example.com');
+    assert.equal(Object.hasOwn(reservation, 'criadoPorUid'), false);
+});
+
+test('admin reserva para conta Google verificada e registra destinatário e criador separadamente', async () => {
+    const recipient = {
+        uid: 'recipient-uid',
+        email: 'person@example.com',
+        emailVerified: true,
+        displayName: 'Ana Pessoa',
+        providerData: [{ providerId: 'google.com' }]
+    };
+    const { store, data } = createFirestoreFixture([], {
+        users: { 'recipient-uid': recipient }
+    });
+
+    await store.createAdminReservation({
+        ...booking('admin'),
+        responsavelEmail: 'Person@Example.com'
+    }, 'admin-uid');
+
+    const [reservation] = data.get('reservas').values();
+    assert.equal(reservation.usuarioUid, recipient.uid);
+    assert.equal(reservation.usuarioEmail, 'person@example.com');
+    assert.equal(reservation.usuario, 'Ana Pessoa');
+    assert.equal(reservation.criadoPorUid, 'admin-uid');
+    assert.equal(reservation.vinculacaoPendente, false);
+    assert.ok(reservation.vinculadoEm instanceof Date);
+});
+
+test('admin cria reserva pendente quando ainda não existe conta Firebase para o e-mail', async () => {
+    const { store, data } = createFirestoreFixture();
+
+    await store.createAdminReservation({
+        ...booking('admin'),
+        responsavelEmail: 'new-person@example.com'
+    }, 'admin-uid');
+
+    const [reservation] = data.get('reservas').values();
+    assert.equal(reservation.usuarioUid, null);
+    assert.equal(reservation.usuarioEmail, 'new-person@example.com');
+    assert.equal(reservation.usuario, 'new-person@example.com');
+    assert.equal(reservation.criadoPorUid, 'admin-uid');
+    assert.equal(reservation.vinculacaoPendente, true);
+    assert.equal(Object.hasOwn(reservation, 'vinculadoEm'), false);
+});
+
+test('nega reserva administrativa para a própria conta e tentativas comuns para terceiros', async () => {
+    const { store, data } = createFirestoreFixture();
+
+    await assert.rejects(
+        store.createAdminReservation({
+            ...booking('ordinary-user'),
+            responsavelEmail: 'other-person@example.com'
+        }, 'ordinary-user'),
+        (error) => error instanceof StoreError && error.statusCode === 403
+    );
+    await assert.rejects(
+        store.createAdminReservation({
+            ...booking('admin'),
+            responsavelEmail: 'CentroTec.APC@gmail.com'
+        }, 'admin-uid'),
+        (error) => error instanceof StoreError && error.statusCode === 400
+    );
+    await assert.rejects(
+        store.createReservation({
+            ...booking('ordinary-user'),
+            responsavelEmail: 'other-person@example.com'
+        }, 'ordinary-user'),
+        (error) => error instanceof StoreError && error.statusCode === 403
+    );
+    assert.equal(data.get('reservas').size, 0);
+});
+
+test('vincula somente reservas pendentes do e-mail verificado, de forma idempotente', async () => {
+    const email = 'first-login@example.com';
+    const recipient = {
+        uid: 'first-login-uid',
+        email,
+        emailVerified: true,
+        displayName: 'Pessoa Destinatária',
+        providerData: [{ providerId: 'google.com' }]
+    };
+    const { store, data } = createFirestoreFixture([
+        existingReservation(null, {
+            usuarioUid: null,
+            usuarioEmail: email,
+            usuario: email,
+            vinculacaoPendente: true,
+            criadoPorUid: 'admin-uid'
+        }),
+        existingReservation('other-owner', {
+            usuarioEmail: email,
+            usuario: email,
+            vinculacaoPendente: true,
+            criadoPorUid: 'admin-uid',
+            horaInicio: '10:00',
+            horaFim: '11:00'
+        }),
+        existingReservation(null, {
+            usuarioUid: null,
+            usuarioEmail: 'someone-else@example.com',
+            usuario: 'someone-else@example.com',
+            vinculacaoPendente: true,
+            criadoPorUid: 'admin-uid',
+            horaInicio: '11:00',
+            horaFim: '12:00'
+        })
+    ], {
+        users: { 'first-login-uid': recipient },
+        tokens: {
+            'first-login-token': {
+                uid: recipient.uid,
+                email,
+                email_verified: true,
+                name: recipient.displayName
+            }
+        }
+    });
+
+    assert.deepEqual(await store.linkPendingReservations('first-login-token'), { vinculadas: 1 });
+    const ownReservation = data.get('reservas').get('seed-0');
+    assert.equal(ownReservation.usuarioUid, recipient.uid);
+    assert.equal(ownReservation.usuario, recipient.displayName);
+    assert.equal(ownReservation.vinculacaoPendente, false);
+    assert.ok(ownReservation.vinculadoEm instanceof Date);
+    assert.equal(data.get('reservas').get('seed-1').usuarioUid, 'other-owner');
+    assert.equal(data.get('reservas').get('seed-2').usuarioUid, null);
+    assert.deepEqual(await store.linkPendingReservations('first-login-token'), { vinculadas: 0 });
+});
+
+test('reserva pendente ocupa capacidade e impede conflito pelo e-mail do destinatário', async () => {
+    const email = 'pending-person@example.com';
+    const seed = Array.from({ length: 14 }, (_, index) =>
+        existingReservation(`existing-${index}`)
+    );
+    seed.push(existingReservation(null, {
+        usuarioUid: null,
+        usuarioEmail: email,
+        vinculacaoPendente: true
+    }));
+    const { store, data } = createFirestoreFixture(seed, {
+        tokens: {
+            'pending-person-token': {
+                uid: 'pending-person-uid',
+                email
+            }
+        }
+    });
+
+    await assert.rejects(
+        store.createReservation(booking('another-user'), 'another-user'),
+        (error) => error instanceof StoreError && error.statusCode === 409
+    );
+    await assert.rejects(
+        store.createReservation(booking('pending-person-token'), 'pending-person-token'),
+        (error) => error instanceof StoreError && error.statusCode === 409
+    );
+    assert.equal(data.get('reservas').size, 15);
+});
+
+test('destinatário pode alterar e cancelar reserva após a vinculação', async () => {
+    const email = 'recipient@example.com';
+    const recipient = {
+        uid: 'recipient-uid',
+        email,
+        emailVerified: true,
+        displayName: 'Ana',
+        providerData: [{ providerId: 'google.com' }]
+    };
+    const { store, data } = createFirestoreFixture([], {
+        users: { 'recipient-uid': recipient },
+        tokens: {
+            'recipient-token': {
+                uid: recipient.uid,
+                email,
+                email_verified: true,
+                name: recipient.displayName
+            }
+        }
+    });
+    const { id } = await store.createAdminReservation({
+        ...booking('admin'),
+        responsavelEmail: email
+    }, 'admin-uid');
+
+    await store.updateUserReservation(id, {
+        dataReserva: bookingDate(8),
+        horaInicio: '10:00',
+        horaFim: '11:00'
+    }, 'recipient-token');
+    await store.cancelUserReservation(id, 'recipient-token');
+
+    const reservation = data.get('reservas').get(id);
+    assert.equal(reservation.usuarioUid, recipient.uid);
+    assert.equal(reservation.dataReserva, bookingDate(8));
+    assert.equal(reservation.status, 'cancelada');
+});
+
+test('não vincula e-mail não verificado nem token de outro provedor', async () => {
+    const { store } = createFirestoreFixture([], {
+        users: {
+            'unverified-uid': {
+                uid: 'unverified-uid',
+                email: 'unverified@example.com',
+                emailVerified: true,
+                providerData: [{ providerId: 'google.com' }]
+            }
+        },
+        tokens: {
+            'unverified-token': {
+                uid: 'unverified-uid',
+                email: 'unverified@example.com',
+                email_verified: false
+            },
+            'password-token': {
+                uid: 'unverified-uid',
+                email: 'unverified@example.com',
+                email_verified: true,
+                sign_in_provider: 'password'
+            }
+        }
+    });
+
+    await assert.rejects(
+        store.linkPendingReservations('unverified-token'),
+        (error) => error instanceof StoreError && error.statusCode === 403
+    );
+    await assert.rejects(
+        store.linkPendingReservations('password-token'),
+        (error) => error instanceof StoreError && error.statusCode === 403
+    );
 });

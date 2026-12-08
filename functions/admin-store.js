@@ -135,10 +135,12 @@ function intersectsLunchBreak(start, end) {
     return timeToMinutes(start) < 13 * 60 && timeToMinutes(end) > 12 * 60;
 }
 
-function outsideInstitutionalHours(start, end) {
+function outsideInstitutionalHours(start, end, opening = '08:00', closing = '18:00') {
+    const morningClose = closing < '12:00' ? closing : '12:00';
+    const afternoonOpening = opening > '13:00' ? opening : '13:00';
     return !(
-        (start >= '08:00' && end <= '12:00') ||
-        (start >= '13:00' && end <= '18:00')
+        (start >= opening && end <= morningClose) ||
+        (start >= afternoonOpening && end <= closing)
     );
 }
 
@@ -168,6 +170,61 @@ function intervalForReservation(reservation) {
         start: match[4],
         end: match[5]
     };
+}
+
+function fullDaySegments() {
+    return [
+        { horaInicio: '08:00', horaFim: '12:00' },
+        { horaInicio: '13:00', horaFim: '18:00' }
+    ];
+}
+
+function isFullDayReservation(reservation) {
+    return Array.isArray(reservation.segmentos) &&
+        reservation.segmentos.length === 2 &&
+        reservation.segmentos[0]?.horaInicio === '08:00' &&
+        reservation.segmentos[0]?.horaFim === '12:00' &&
+        reservation.segmentos[1]?.horaInicio === '13:00' &&
+        reservation.segmentos[1]?.horaFim === '18:00';
+}
+
+function intervalsForReservation(reservation) {
+    const base = intervalForReservation(reservation);
+    if (!base) return [];
+    if (!Array.isArray(reservation.segmentos) || !reservation.segmentos.length) return [base];
+
+    const segments = reservation.segmentos.map((segment) => ({
+        date: base.date,
+        start: segment.horaInicio,
+        end: segment.horaFim
+    }));
+    if (segments.some((segment) => !validTime(segment.start) ||
+        !validTime(segment.end) || segment.start >= segment.end ||
+        intersectsLunchBreak(segment.start, segment.end))) {
+        return [base];
+    }
+    return segments;
+}
+
+function reservationOverlapsSegments(reservation, date, candidateSegments) {
+    if (reservationStatus(reservation) !== 'ativa') return false;
+    return intervalsForReservation(reservation).some((interval) =>
+        interval.date === date && candidateSegments.some((segment) =>
+            timeToMinutes(segment.horaInicio) < timeToMinutes(interval.end) &&
+            timeToMinutes(segment.horaFim) > timeToMinutes(interval.start)
+        )
+    );
+}
+
+function maximumOverlappingReservations(reservationsToCheck, date, candidateSegments) {
+    let maximum = 0;
+    candidateSegments.forEach((segment) => {
+        const overlapping = reservationsToCheck.filter((reservation) =>
+            reservationOverlapsSegments(reservation, date, [segment])
+        ).length;
+        maximum = Math.max(maximum, overlapping);
+    });
+    return maximum;
 }
 
 function reservationStatus(reservation, now = Date.now()) {
@@ -209,6 +266,15 @@ function assertGoogleUser(decoded) {
     }
 }
 
+function normalizeEmail(value) {
+    return typeof value === 'string' ? value.trim().toLocaleLowerCase('en-US') : '';
+}
+
+function isGoogleProvider(user) {
+    return Array.isArray(user?.providerData) &&
+        user.providerData.some((provider) => provider.providerId === 'google.com');
+}
+
 function serialize(value) {
     if (value && typeof value.toDate === 'function') return value.toDate().toISOString();
     if (value instanceof Date) return value.toISOString();
@@ -230,7 +296,7 @@ async function queryReservationsByNames(transaction, reservations, names) {
     return snapshots.flatMap((snapshot) => snapshot.docs);
 }
 
-function createAdminStore({ db, auth, FieldValue }) {
+function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_UID }) {
     const environments = db.collection('ambientes');
     const reservations = db.collection('reservas');
     const auditLogs = db.collection('adminAuditoria');
@@ -317,7 +383,8 @@ function createAdminStore({ db, auth, FieldValue }) {
                 'horaFim',
                 'dataInicio',
                 'dataFim',
-                'data'
+                'data',
+                'segmentos'
             ).get(),
             environments.select('nome').get()
         ]);
@@ -471,6 +538,7 @@ function createAdminStore({ db, auth, FieldValue }) {
                 dataReserva: intervalForReservation(reservation)?.date || '',
                 horaInicio: intervalForReservation(reservation)?.start || '',
                 horaFim: intervalForReservation(reservation)?.end || '',
+                diaInteiro: isFullDayReservation(reservation),
                 situacao: reservationStatus(reservation),
                 data: reservation.data || ''
             };
@@ -488,11 +556,15 @@ function createAdminStore({ db, auth, FieldValue }) {
             !validTime(input.horaFim) || input.horaInicio >= input.horaFim) {
             throw new StoreError(400, 'Data e horário da reserva inválidos.');
         }
-        if (intersectsLunchBreak(input.horaInicio, input.horaFim)) {
-            throw new StoreError(400, 'O horário de almoço (12:00 às 13:00) não pode ser reservado.');
+        const isFullDay = input.diaInteiro === true;
+        if (isFullDay && (input.horaInicio !== '08:00' || input.horaFim !== '18:00')) {
+            throw new StoreError(400, 'A reserva de dia inteiro deve ser das 08:00 às 18:00.');
         }
-        if (outsideInstitutionalHours(input.horaInicio, input.horaFim)) {
-            throw new StoreError(400, 'O horário deve estar entre 08:00 e 12:00 ou 13:00 e 18:00.');
+        const candidateSegments = isFullDay
+            ? fullDaySegments()
+            : [{ horaInicio: input.horaInicio, horaFim: input.horaFim }];
+        if (!isFullDay && intersectsLunchBreak(input.horaInicio, input.horaFim)) {
+            throw new StoreError(400, 'O horário de almoço (12:00 às 13:00) não pode ser reservado.');
         }
         const now = Date.now();
         const newStart = institutionalTime(input.dataReserva, input.horaInicio);
@@ -526,6 +598,16 @@ function createAdminStore({ db, auth, FieldValue }) {
                 input.horaInicio < environment.abertura || input.horaFim > environment.fechamento) {
                 throw new StoreError(409, 'O horário está fora da disponibilidade do ambiente.');
             }
+            if (candidateSegments.some((segment) =>
+                outsideInstitutionalHours(
+                    segment.horaInicio,
+                    segment.horaFim,
+                    environment.abertura,
+                    environment.fechamento
+                )
+            )) {
+                throw new StoreError(409, 'O horário está fora da disponibilidade do ambiente.');
+            }
 
             const datesToLock = [...new Set([oldInterval.date, input.dataReserva])];
             const lockRefs = datesToLock.map((date) =>
@@ -537,33 +619,34 @@ function createAdminStore({ db, auth, FieldValue }) {
             ])];
             const byEnvironmentId = reservations.where('ambienteId', '==', environmentId);
             const byUser = reservations.where('usuarioUid', '==', decoded.uid);
-            const [locks, idMatches, userMatches, nameMatches] = await Promise.all([
+            const userEmail = normalizeEmail(decoded.email);
+            const byUserEmail = userEmail
+                ? reservations.where('usuarioEmail', '==', userEmail)
+                : null;
+            const [locks, idMatches, userMatches, emailMatches, nameMatches] = await Promise.all([
                 Promise.all(lockRefs.map((ref) => transaction.get(ref))),
                 transaction.get(byEnvironmentId),
                 transaction.get(byUser),
+                byUserEmail ? transaction.get(byUserEmail) : Promise.resolve({ docs: [] }),
                 queryReservationsByNames(transaction, reservations, environmentNames)
             ]);
             const existing = new Map();
             [...idMatches.docs, ...nameMatches].forEach((doc) => existing.set(doc.id, doc.data()));
-            const overlaps = (item, date, start, end) => {
-                if (reservationStatus(item) !== 'ativa') return false;
-                const interval = intervalForReservation(item);
-                return interval && interval.date === date &&
-                    timeToMinutes(start) < timeToMinutes(interval.end) &&
-                    timeToMinutes(end) > timeToMinutes(interval.start);
-            };
-            const userConflict = userMatches.docs.some((doc) =>
+            const userConflict = [...userMatches.docs, ...emailMatches.docs].some((doc) =>
                 doc.id !== reservationRef.id &&
-                overlaps(doc.data(), input.dataReserva, input.horaInicio, input.horaFim)
+                reservationOverlapsSegments(doc.data(), input.dataReserva, candidateSegments)
             );
             if (userConflict) {
                 throw new StoreError(409, 'Você já possui uma reserva ativa que se sobrepõe a este horário.');
             }
-            const environmentConflicts = [...existing.entries()].filter(([reservationId, item]) =>
-                reservationId !== reservationRef.id &&
-                overlaps(item, input.dataReserva, input.horaInicio, input.horaFim)
-            );
-            if (environmentConflicts.length >= reservationLimitFor(environmentId, environment.nome)) {
+            const otherReservations = [...existing.entries()]
+                .filter(([reservationId]) => reservationId !== reservationRef.id)
+                .map(([, item]) => item);
+            if (maximumOverlappingReservations(
+                otherReservations,
+                input.dataReserva,
+                candidateSegments
+            ) >= reservationLimitFor(environmentId, environment.nome)) {
                 throw new StoreError(409, 'O horário não está disponível ou o limite de reservas simultâneas foi atingido.');
             }
 
@@ -577,6 +660,9 @@ function createAdminStore({ db, auth, FieldValue }) {
                 dataOrdenacao: new Date(newStart),
                 atualizadoEm: FieldValue.serverTimestamp()
             };
+            if (isFullDay || Array.isArray(reservation.segmentos)) {
+                data.segmentos = candidateSegments;
+            }
             transaction.update(reservationRef, data);
             lockRefs.forEach((ref, index) => {
                 const lock = locks[index];
@@ -675,11 +761,72 @@ function createAdminStore({ db, auth, FieldValue }) {
         if (!input || typeof input !== 'object' || Array.isArray(input)) {
             throw new StoreError(400, 'Dados da reserva inválidos.');
         }
+        if (Object.hasOwn(input, 'responsavelEmail')) {
+            throw new StoreError(403, 'Somente a sessão administrativa pode reservar para outra pessoa.');
+        }
         const decoded = await auth.verifyIdToken(idToken);
+        return createReservationForOwner(input, {
+            uid: decoded.uid,
+            email: normalizeEmail(decoded.email),
+            name: decoded.name || decoded.email || 'Usuário'
+        });
+    }
+
+    async function createAdminReservation(input, creatorUid) {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) {
+            throw new StoreError(400, 'Dados da reserva inválidos.');
+        }
+        if (!adminUid || creatorUid !== adminUid) {
+            throw new StoreError(403, 'Esta conta não tem permissão para reservar em nome de terceiros.');
+        }
+        const recipientEmail = requiredText(input.responsavelEmail, 'E-mail do responsável', 254)
+            .toLocaleLowerCase('en-US');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+            throw new StoreError(400, 'Informe um e-mail válido para o responsável.');
+        }
+
+        const creator = await auth.getUser(creatorUid);
+        if (creator.disabled || normalizeEmail(creator.email) !== 'centrotec.apc@gmail.com' ||
+            creator.emailVerified !== true || !isGoogleProvider(creator)) {
+            throw new StoreError(403, 'Esta conta não tem permissão para reservar em nome de terceiros.');
+        }
+        if (recipientEmail === normalizeEmail(creator.email)) {
+            throw new StoreError(400, 'Não é permitido realizar uma reserva para a própria conta administrativa.');
+        }
+
+        let recipient = null;
+        try {
+            recipient = await auth.getUserByEmail(recipientEmail);
+        } catch (error) {
+            if (error.code !== 'auth/user-not-found') throw error;
+        }
+        if (recipient && (
+            recipient.disabled ||
+            normalizeEmail(recipient.email) !== recipientEmail ||
+            recipient.emailVerified !== true ||
+            !isGoogleProvider(recipient)
+        )) {
+            throw new StoreError(409, 'O e-mail informado já está associado a uma conta que não pode receber reservas.');
+        }
+        if (recipient?.uid === creatorUid) {
+            throw new StoreError(400, 'Não é permitido realizar uma reserva para a própria conta administrativa.');
+        }
+
+        return createReservationForOwner(input, {
+            uid: recipient?.uid || null,
+            email: recipientEmail,
+            name: recipient?.displayName || recipientEmail,
+            creatorUid,
+            pending: !recipient
+        });
+    }
+
+    async function createReservationForOwner(input, owner) {
         const ambienteId = documentId(input.ambienteId);
         const dataReserva = input.dataReserva;
         const horaInicio = input.horaInicio;
         const horaFim = input.horaFim;
+        const isFullDay = input.diaInteiro === true;
         const validDate = typeof dataReserva === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dataReserva) &&
             Number.isFinite(new Date(`${dataReserva}T00:00:00Z`).getTime()) &&
             new Date(`${dataReserva}T00:00:00Z`).toISOString().slice(0, 10) === dataReserva;
@@ -687,11 +834,14 @@ function createAdminStore({ db, auth, FieldValue }) {
             !validTime(horaInicio) || !validTime(horaFim) || horaInicio >= horaFim) {
             throw new StoreError(400, 'Data e horário da reserva inválidos.');
         }
-        if (intersectsLunchBreak(horaInicio, horaFim)) {
-            throw new StoreError(400, 'O horário de almoço (12:00 às 13:00) não pode ser reservado.');
+        if (isFullDay && (horaInicio !== '08:00' || horaFim !== '18:00')) {
+            throw new StoreError(400, 'A reserva de dia inteiro deve ser das 08:00 às 18:00.');
         }
-        if (outsideInstitutionalHours(horaInicio, horaFim)) {
-            throw new StoreError(400, 'O horário deve estar entre 08:00 e 12:00 ou 13:00 e 18:00.');
+        const candidateSegments = isFullDay
+            ? fullDaySegments()
+            : [{ horaInicio, horaFim }];
+        if (!isFullDay && intersectsLunchBreak(horaInicio, horaFim)) {
+            throw new StoreError(400, 'O horário de almoço (12:00 às 13:00) não pode ser reservado.');
         }
         const motivo = typeof input.motivo === 'string' ? input.motivo.trim().slice(0, 1000) : '';
         const environmentRef = environments.doc(ambienteId);
@@ -704,6 +854,16 @@ function createAdminStore({ db, auth, FieldValue }) {
             horaInicio < environment.abertura || horaFim > environment.fechamento) {
             throw new StoreError(400, 'O horário está fora da disponibilidade do ambiente.');
         }
+        if (candidateSegments.some((segment) =>
+            outsideInstitutionalHours(
+                segment.horaInicio,
+                segment.horaFim,
+                environment.abertura,
+                environment.fechamento
+            )
+        )) {
+            throw new StoreError(400, 'O horário está fora da disponibilidade do ambiente.');
+        }
         const now = new Date();
         const start = institutionalTime(dataReserva, horaInicio);
         if (start <= now.getTime() || start > now.getTime() + 60 * 24 * 60 * 60 * 1000) {
@@ -712,7 +872,12 @@ function createAdminStore({ db, auth, FieldValue }) {
 
         const lockRef = db.collection('agendaLocks').doc(`reservas_${dataReserva.replace(/-/g, '')}`);
         const byId = reservations.where('ambienteId', '==', ambienteId);
-        const byUser = reservations.where('usuarioUid', '==', decoded.uid);
+        const byUser = owner.uid
+            ? reservations.where('usuarioUid', '==', owner.uid)
+            : null;
+        const byUserEmail = owner.email
+            ? reservations.where('usuarioEmail', '==', owner.email)
+            : null;
         const reservationRef = reservations.doc();
         await db.runTransaction(async (transaction) => {
             const environmentCurrent = await transaction.get(environmentRef);
@@ -725,34 +890,44 @@ function createAdminStore({ db, auth, FieldValue }) {
                 horaInicio < currentEnvironment.abertura || horaFim > currentEnvironment.fechamento) {
                 throw new StoreError(409, 'A disponibilidade deste ambiente foi alterada. Atualize a página e tente novamente.');
             }
+            if (candidateSegments.some((segment) =>
+                outsideInstitutionalHours(
+                    segment.horaInicio,
+                    segment.horaFim,
+                    currentEnvironment.abertura,
+                    currentEnvironment.fechamento
+                )
+            )) {
+                throw new StoreError(409, 'A disponibilidade deste ambiente foi alterada. Atualize a página e tente novamente.');
+            }
             const environmentNames = [...new Set([
                 currentEnvironment.nome,
                 ...(currentEnvironment.nomesAnteriores || [])
             ])];
-            const [lock, idMatches, userMatches] = await Promise.all([
+            const [lock, idMatches, userMatches, emailMatches] = await Promise.all([
                 transaction.get(lockRef),
                 transaction.get(byId),
-                transaction.get(byUser)
+                byUser ? transaction.get(byUser) : Promise.resolve({ docs: [] }),
+                byUserEmail ? transaction.get(byUserEmail) : Promise.resolve({ docs: [] })
             ]);
             const nameMatches = await queryReservationsByNames(transaction, reservations, environmentNames);
             const existing = new Map();
             [...nameMatches, ...idMatches.docs].forEach((doc) => existing.set(doc.id, doc.data()));
-            const startMinutes = timeToMinutes(horaInicio);
-            const endMinutes = timeToMinutes(horaFim);
-            const overlaps = (reservation) => {
-                if (reservationStatus(reservation) !== 'ativa') return false;
-                const interval = intervalForReservation(reservation);
-                return interval && interval.date === dataReserva &&
-                    startMinutes < timeToMinutes(interval.end) &&
-                    endMinutes > timeToMinutes(interval.start);
-            };
-            const userConflict = userMatches.docs.some((doc) => overlaps(doc.data()));
+            const userConflict = [...userMatches.docs, ...emailMatches.docs]
+                .some((doc) => reservationOverlapsSegments(
+                    doc.data(),
+                    dataReserva,
+                    candidateSegments
+                ));
             if (userConflict) {
                 throw new StoreError(409, 'Você já possui uma reserva ativa que se sobrepõe a este horário.');
             }
-            const overlappingReservations = [...existing.values()].filter(overlaps);
             const reservationLimit = reservationLimitFor(ambienteId, currentEnvironment.nome);
-            if (overlappingReservations.length >= reservationLimit) {
+            if (maximumOverlappingReservations(
+                [...existing.values()],
+                dataReserva,
+                candidateSegments
+            ) >= reservationLimit) {
                 throw new StoreError(409, 'O limite de reservas simultâneas deste ambiente foi atingido.');
             }
             transaction.set(lockRef, {
@@ -762,10 +937,10 @@ function createAdminStore({ db, auth, FieldValue }) {
             });
             const inicio = `${dataReserva}T${horaInicio}:00`;
             const fim = `${dataReserva}T${horaFim}:00`;
-            transaction.create(reservationRef, {
-                usuario: decoded.name || decoded.email || 'Usuário',
-                usuarioEmail: decoded.email || '',
-                usuarioUid: decoded.uid,
+            const reservation = {
+                usuario: owner.name,
+                usuarioEmail: owner.email,
+                usuarioUid: owner.uid,
                 ambienteId,
                 ambiente: currentEnvironment.nome,
                 motivo: motivo || 'Agendamento de ambiente',
@@ -778,14 +953,72 @@ function createAdminStore({ db, auth, FieldValue }) {
                 dataOrdenacao: new Date(start),
                 criadoEm: FieldValue.serverTimestamp(),
                 status: 'ativa'
-            });
+            };
+            if (isFullDay) reservation.segmentos = candidateSegments;
+            if (owner.creatorUid) {
+                reservation.criadoPorUid = owner.creatorUid;
+                reservation.vinculacaoPendente = owner.pending;
+                if (!owner.pending) reservation.vinculadoEm = FieldValue.serverTimestamp();
+            }
+            transaction.create(reservationRef, reservation);
         });
         return { id: reservationRef.id };
+    }
+
+    async function linkPendingReservations(idToken) {
+        const decoded = await auth.verifyIdToken(idToken, true);
+        assertGoogleUser(decoded);
+        const email = normalizeEmail(decoded.email);
+        if (decoded.email_verified !== true || !email ||
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            throw new StoreError(403, 'É necessário entrar com uma conta Google que tenha e-mail verificado.');
+        }
+
+        const user = await auth.getUser(decoded.uid);
+        if (user.disabled || user.emailVerified !== true ||
+            normalizeEmail(user.email) !== email || !isGoogleProvider(user)) {
+            throw new StoreError(403, 'Não foi possível confirmar o e-mail verificado desta conta Google.');
+        }
+        const profileRef = db.collection('usuarios').doc(decoded.uid);
+        const pendingForEmail = reservations.where('usuarioEmail', '==', email);
+        const linkedAt = FieldValue.serverTimestamp();
+        let linkedCount = 0;
+
+        await db.runTransaction(async (transaction) => {
+            const [matchingReservations, profileSnapshot] = await Promise.all([
+                transaction.get(pendingForEmail),
+                transaction.get(profileRef)
+            ]);
+            const pending = matchingReservations.docs.filter((doc) => {
+                const reservation = doc.data();
+                return reservation.criadoPorUid === adminUid &&
+                    reservation.vinculacaoPendente === true &&
+                    (reservation.usuarioUid == null || reservation.usuarioUid === decoded.uid);
+            });
+            if (pending.length > 450) {
+                throw new StoreError(409, 'Há muitas reservas pendentes para vincular em uma única operação. Contate o Centro Tecnológico.');
+            }
+
+            const profileName = profileSnapshot.exists
+                ? profileSnapshot.data().nome
+                : '';
+            const displayName = user.displayName || profileName || decoded.name || email;
+            pending.forEach((doc) => transaction.update(doc.ref || reservations.doc(doc.id), {
+                usuario: displayName,
+                usuarioEmail: email,
+                usuarioUid: decoded.uid,
+                vinculacaoPendente: false,
+                vinculadoEm: linkedAt
+            }));
+            linkedCount = pending.length;
+        });
+        return { vinculadas: linkedCount };
     }
 
     return {
         cancelUserReservation,
         cancelReservation,
+        createAdminReservation,
         createReservation,
         deleteEnvironment,
         deleteReservation,
@@ -796,6 +1029,7 @@ function createAdminStore({ db, auth, FieldValue }) {
         listUserReservations,
         listPublicEnvironments,
         listEnvironments,
+        linkPendingReservations,
         markAdminNotificationRead,
         saveEnvironment,
         updateUserReservation
