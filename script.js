@@ -363,9 +363,6 @@ window.addEventListener('DOMContentLoaded', () => {
                     window.techAgendaAdminSession =
                         window.techAgendaBackend === 'local';
                     window.techAgendaFirebaseAdmin = false;
-                    if (loginRecemConcluido || !openUserReservations) {
-                        window.history.replaceState(null, '', '/admin/painel');
-                    }
                     atualizarVisibilidadeMenuAdmin(true);
                     atualizarInterfaceUsuario();
                     liberarPainelAdmin();
@@ -378,7 +375,7 @@ window.addEventListener('DOMContentLoaded', () => {
                         window.sessionStorage.removeItem('techagenda:pending-section');
                         showSection('minhas-reservas');
                     } else {
-                        showSection('administracao');
+                        showSection('lista');
                     }
                     perfilPromise.then(({ perfil, error }) => {
                         if (error) {
@@ -1635,6 +1632,13 @@ function showSection(sectionId, element) {
             : "Entre com sua conta Google para acessar a administração.");
         if (!window.firebaseAuth?.currentUser) realizarLoginGoogle();
         return;
+    }
+    if (sectionId === 'administracao' && temAcessoAdministrativo()) {
+        if (!isNetlifyAdminPanelRoute()) {
+            window.history.replaceState(null, '', '/admin/painel');
+        }
+    } else if (isNetlifyAdminPanelRoute()) {
+        window.history.replaceState(null, '', '/');
     }
 
     // 1. Esconde todas as seções

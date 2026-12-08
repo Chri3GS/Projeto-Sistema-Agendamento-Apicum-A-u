@@ -362,7 +362,7 @@ test('a lista de reservas exige acesso administrativo', async () => {
     await atualizarTabela();
 });
 
-test('redireciona à Lista somente após login recente e autorização administrativa', () => {
+test('abre a Lista ao autenticar ou restaurar sessão administrativa na página inicial', () => {
     const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
     const start = script.indexOf('function detectarLoginRecente(');
     const end = script.indexOf('async function carregarReservasDisponibilidade(', start);
@@ -392,6 +392,15 @@ test('redireciona à Lista somente após login recente e autorização administr
     const adminBranch = script.slice(adminBranchStart, adminBranchEnd);
     assert.ok(authCheck >= 0 && adminBranchStart > authCheck && adminBranchEnd > adminBranchStart);
     assert.match(adminBranch, /if \(loginRecemConcluido\)[\s\S]*?showSection\('lista'\)/);
+    assert.match(adminBranch, /else if \(openUserReservations\)[\s\S]*?showSection\('minhas-reservas'\)[\s\S]*?else\s*\{\s*showSection\('lista'\);/);
+    assert.doesNotMatch(adminBranch, /history\.replaceState/);
+    const adminRouteStart = script.indexOf('if (adminPanelRoute) {');
+    const adminRouteEnd = script.indexOf('const perfilPromise = obterOuCriarPerfil(firebaseUser)', adminRouteStart);
+    assert.match(script.slice(adminRouteStart, adminRouteEnd), /showSection\('administracao'\)/);
+    const showSectionStart = script.indexOf('function showSection(');
+    const showSectionEnd = script.indexOf('// Atalho do botão "Agendar"', showSectionStart);
+    assert.match(script.slice(showSectionStart, showSectionEnd), /sectionId === 'administracao' && temAcessoAdministrativo\(\)[\s\S]*?replaceState\(null, '', '\/admin\/painel'\)/);
+    assert.match(script.slice(showSectionStart, showSectionEnd), /isNetlifyAdminPanelRoute\(\)[\s\S]*?replaceState\(null, '', '\/'\)/);
     const commonBranchEnd = script.indexOf('} catch (error) {', adminBranchEnd);
     assert.doesNotMatch(script.slice(adminBranchEnd, commonBranchEnd), /showSection\('lista'\)/);
 });
