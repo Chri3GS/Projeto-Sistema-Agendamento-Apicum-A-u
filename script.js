@@ -12,6 +12,10 @@ let disponibilidadeCarregada = false;
 let usuarioLogado = null;
 let minhasReservas = [];
 let abaMinhasReservasAtiva = 'agendadas';
+let reservaEdicaoAdmin = false;
+let reservaEdicaoAdminId = null;
+let reservaDetalhesAdminId = null;
+let focoAnteriorDetalhesReserva = null;
 let seletorReservaAberto = null;
 let dialogoTechAgendaAtivo = null;
 let loginGoogleEmAndamento = false;
@@ -1205,6 +1209,71 @@ function statusReservaAdmin(reserva) {
     return intervalo.fim <= new Date() ? 'concluida' : 'ativa';
 }
 
+function reservaAdminPodeModificar(reserva) {
+    if (!reserva?.id) return false;
+    const intervalo = extrairIntervaloReserva(reserva);
+    return Boolean(statusReservaAdmin(reserva) === 'ativa' &&
+        intervalo?.inicio && intervalo.inicio > new Date());
+}
+
+function abrirDetalhesReservaAdmin(id) {
+    const reserva = todasAsReservas.find((item) => item.id === id);
+    const modal = document.getElementById('modalDetalhesReservaAdmin');
+    if (!reserva || !modal) return;
+
+    reservaDetalhesAdminId = id;
+    focoAnteriorDetalhesReserva = document.activeElement;
+    const intervalo = extrairIntervaloReserva(reserva);
+    const status = statusReservaAdmin(reserva);
+    const statusText = {
+        ativa: 'Agendada',
+        concluida: 'Concluída',
+        cancelada: 'Cancelada'
+    }[status];
+    document.getElementById('detalhes-reserva-ambiente').textContent =
+        reserva.ambiente || 'Não informado';
+    document.getElementById('detalhes-reserva-responsavel').textContent =
+        reserva.usuario || 'Não informado';
+    document.getElementById('detalhes-reserva-email').textContent = reserva.usuarioEmail || '';
+    document.getElementById('detalhes-reserva-email-item').hidden = !reserva.usuarioEmail;
+    document.getElementById('detalhes-reserva-data').textContent =
+        formatarDataBR(reserva.dataReserva || intervalo?.dataStr) || reserva.data || 'Não informada';
+    document.getElementById('detalhes-reserva-horario').textContent =
+        intervalo ? `${intervalo.horaInicio} às ${intervalo.horaFim}` : 'Não informado';
+    document.getElementById('detalhes-reserva-motivo').textContent =
+        reserva.motivo || 'Não informado';
+    document.getElementById('detalhes-reserva-situacao').textContent = statusText;
+    const podeModificar = reservaAdminPodeModificar(reserva);
+    document.getElementById('detalhes-reserva-alterar').hidden = !podeModificar;
+    document.getElementById('detalhes-reserva-cancelar').hidden = !podeModificar;
+    modal.style.display = 'flex';
+    modal.setAttribute('aria-hidden', 'false');
+    modal.querySelector('.close-modal')?.focus();
+}
+
+function fecharDetalhesReservaAdmin(restaurarFoco = true) {
+    const modal = document.getElementById('modalDetalhesReservaAdmin');
+    if (!modal) return;
+    modal.style.display = 'none';
+    modal.setAttribute('aria-hidden', 'true');
+    reservaDetalhesAdminId = null;
+    if (restaurarFoco && focoAnteriorDetalhesReserva?.isConnected) {
+        focoAnteriorDetalhesReserva.focus({ preventScroll: true });
+    }
+}
+
+function focarResultadoListaReservas() {
+    document.getElementById('lista-resultado-count')?.focus({ preventScroll: true });
+}
+
+function alterarReservaSelecionadaAdmin() {
+    if (reservaDetalhesAdminId) abrirEdicaoReservaUsuario(reservaDetalhesAdminId, true);
+}
+
+function cancelarReservaSelecionadaAdmin() {
+    if (reservaDetalhesAdminId) cancelarReservaAdmin(reservaDetalhesAdminId);
+}
+
 function renderizarTabelaAdminReservas() {
     const tbody = document.getElementById('admin-tbody-reservas');
     if (!tbody) return;
@@ -1227,7 +1296,7 @@ function renderizarTabelaAdminReservas() {
     if (!filtered.length) {
         const row = tbody.insertRow();
         const cell = row.insertCell();
-        cell.colSpan = 6;
+        cell.colSpan = 5;
         cell.textContent = 'Nenhuma reserva corresponde aos filtros.';
         return;
     }
@@ -1237,7 +1306,6 @@ function renderizarTabelaAdminReservas() {
         return b - a;
     }).forEach((reserva) => {
         const row = tbody.insertRow();
-        const interval = extrairIntervaloReserva(reserva);
         [
             `${reserva.usuario || 'Usuário'}${reserva.usuarioEmail ? `\n${reserva.usuarioEmail}` : ''}`,
             reserva.ambiente || '',
@@ -1249,23 +1317,6 @@ function renderizarTabelaAdminReservas() {
             cell.textContent = value;
             if (index === 0 && reserva.usuarioEmail) cell.className = 'admin-user-cell';
         });
-        const actions = row.insertCell();
-        if (reserva.id && statusReservaAdmin(reserva) === 'ativa') {
-            const cancel = document.createElement('button');
-            cancel.className = 'admin-action-button';
-            cancel.type = 'button';
-            cancel.textContent = 'Cancelar';
-            cancel.addEventListener('click', () => cancelarReservaAdmin(reserva.id));
-            actions.appendChild(cancel);
-        }
-        if (reserva.id) {
-            const remove = document.createElement('button');
-            remove.className = 'admin-action-button danger';
-            remove.type = 'button';
-            remove.textContent = 'Excluir';
-            remove.addEventListener('click', () => excluirReservaAdmin(reserva.id));
-            actions.appendChild(remove);
-        }
     });
 }
 
@@ -1274,7 +1325,7 @@ async function cancelarReservaAdmin(id) {
     const confirmado = await mostrarDialogoTechAgenda({
         tipo: 'aviso',
         titulo: 'Cancelar reserva?',
-        mensagem: 'O horário ficará disponível novamente.',
+        mensagem: 'Você está cancelando a reserva de outro usuário. O horário ficará disponível novamente.',
         detalhes: reserva ? detalhesReservaDialogo(reserva) : [],
         cancelavel: true,
         textoCancelar: 'Voltar',
@@ -1291,9 +1342,19 @@ async function cancelarReservaAdmin(id) {
         }
         await carregarPainelAdmin();
         await atualizarTabela();
-        mostrarStatusAdmin('Reserva cancelada. O horário está disponível novamente.', 'sucesso');
+        fecharDetalhesReservaAdmin(false);
+        focarResultadoListaReservas();
+        await mostrarDialogoTechAgenda({
+            tipo: 'sucesso',
+            titulo: 'Reserva cancelada',
+            mensagem: 'A reserva foi cancelada e o horário está disponível novamente.'
+        });
     } catch (error) {
-        mostrarStatusAdmin(error.message);
+        await mostrarDialogoTechAgenda({
+            tipo: 'erro',
+            titulo: 'Não foi possível cancelar a reserva',
+            mensagem: error.message
+        });
     }
 }
 
@@ -1482,17 +1543,28 @@ async function carregarMinhasReservas() {
     }
 }
 
-function abrirEdicaoReservaUsuario(id) {
-    const reservation = minhasReservas.find((item) => item.id === id);
-    if (!reservation || reservation.situacao !== 'ativa' || !reservaUsuarioEhFutura(reservation)) {
+function abrirEdicaoReservaUsuario(id, administrador = false) {
+    const reservation = (administrador ? todasAsReservas : minhasReservas)
+        .find((item) => item.id === id);
+    const editavel = administrador
+        ? reservaAdminPodeModificar(reservation)
+        : reservation?.situacao === 'ativa' && reservaUsuarioEhFutura(reservation);
+    if (!reservation || !editavel) {
         mostrarStatusReservasUsuario('Somente reservas futuras e ativas podem ser alteradas.', true);
         return;
     }
+    reservaEdicaoAdmin = administrador;
+    reservaEdicaoAdminId = administrador ? id : null;
+    if (administrador) fecharDetalhesReservaAdmin(false);
+    const interval = extrairIntervaloReserva(reservation);
     document.getElementById('editar-reserva-id').value = reservation.id;
-    document.getElementById('editar-reserva-data').value = reservation.dataReserva;
+    document.getElementById('editar-reserva-data').value =
+        reservation.dataReserva || interval?.dataStr || '';
     document.getElementById('editar-reserva-data').min = getHojeFormatado();
-    document.getElementById('editar-reserva-inicio').value = reservation.horaInicio;
-    document.getElementById('editar-reserva-fim').value = reservation.horaFim;
+    document.getElementById('editar-reserva-inicio').value =
+        reservation.horaInicio || interval?.horaInicio || '';
+    document.getElementById('editar-reserva-fim').value =
+        reservation.horaFim || interval?.horaFim || '';
     const environment = ambientesCadastrados.find((item) =>
         item.id === reservation.ambienteId || item.nome === reservation.ambiente
     );
@@ -1519,17 +1591,28 @@ function abrirEdicaoReservaUsuario(id) {
     const status = document.getElementById('editar-reserva-status');
     status.textContent = '';
     status.classList.remove('erro');
-    document.getElementById('modalEditarReservaUsuario').style.display = 'flex';
+    const modal = document.getElementById('modalEditarReservaUsuario');
+    modal.style.display = 'flex';
+    modal.setAttribute('aria-hidden', 'false');
+    document.getElementById('editar-reserva-data').focus();
 }
 
-function fecharEdicaoReservaUsuario() {
+function fecharEdicaoReservaUsuario(retornarParaDetalhes = true) {
     const modal = document.getElementById('modalEditarReservaUsuario');
-    if (modal) modal.style.display = 'none';
+    if (modal) {
+        modal.style.display = 'none';
+        modal.setAttribute('aria-hidden', 'true');
+    }
+    const idDetalhes = reservaEdicaoAdminId;
+    const retornar = reservaEdicaoAdmin && retornarParaDetalhes && idDetalhes;
+    reservaEdicaoAdmin = false;
+    reservaEdicaoAdminId = null;
+    if (retornar) abrirDetalhesReservaAdmin(idDetalhes);
 }
 
 async function salvarEdicaoReservaUsuario(event) {
     event.preventDefault();
-    const reservation = minhasReservas.find((item) =>
+    const reservation = (reservaEdicaoAdmin ? todasAsReservas : minhasReservas).find((item) =>
         item.id === document.getElementById('editar-reserva-id').value
     );
     if (!reservation) return;
@@ -1538,7 +1621,14 @@ async function salvarEdicaoReservaUsuario(event) {
         horaInicio: document.getElementById('editar-reserva-inicio').value,
         horaFim: document.getElementById('editar-reserva-fim').value
     };
-    data.diaInteiro = reservation.diaInteiro === true &&
+    const reservaDiaInteiro = reservation.diaInteiro === true ||
+        (Array.isArray(reservation.segmentos) &&
+            reservation.segmentos.length === 2 &&
+            reservation.segmentos[0].horaInicio === '08:00' &&
+            reservation.segmentos[0].horaFim === '12:00' &&
+            reservation.segmentos[1].horaInicio === '13:00' &&
+            reservation.segmentos[1].horaFim === '18:00');
+    data.diaInteiro = reservaDiaInteiro &&
         data.horaInicio === '08:00' && data.horaFim === '18:00';
     const status = document.getElementById('editar-reserva-status');
     const submit = event.currentTarget.querySelector('button[type="submit"]');
@@ -1557,9 +1647,12 @@ async function salvarEdicaoReservaUsuario(event) {
                 ? item.ambienteId === environmentId
                 : item.ambiente === reservation.ambiente
         );
+        const oldInterval = extrairIntervaloReserva(reservation);
         const ownAvailabilityIndex = availability.reservas.findIndex((item) =>
-            sameEnvironment(item) && item.dataReserva === reservation.dataReserva &&
-            item.horaInicio === reservation.horaInicio && item.horaFim === reservation.horaFim
+            sameEnvironment(item) &&
+            item.dataReserva === (reservation.dataReserva || oldInterval?.dataStr) &&
+            item.horaInicio === (reservation.horaInicio || oldInterval?.horaInicio) &&
+            item.horaFim === (reservation.horaFim || oldInterval?.horaFim)
         );
         const candidateSegments = data.diaInteiro
             ? [{ horaInicio: '08:00', horaFim: '12:00' }, { horaInicio: '13:00', horaFim: '18:00' }]
@@ -1582,10 +1675,38 @@ async function salvarEdicaoReservaUsuario(event) {
             throw new Error('O horário escolhido não está mais disponível para este ambiente.');
         }
         status.textContent = 'Salvando alteração...';
-        await apiReservasUsuario('update', { id: reservation.id, data });
-        fecharEdicaoReservaUsuario();
-        await carregarMinhasReservas();
-        await carregarReservasDisponibilidade();
+        if (reservaEdicaoAdmin) {
+            if (window.techAgendaNetlifyAdminSession) {
+                await apiNetlifyAdmin('updateReservation', { id: reservation.id, data });
+            } else if (window.techAgendaAdminSession) {
+                await apiJson(`/api/admin/reservas/${encodeURIComponent(reservation.id)}`, {
+                    method: 'PUT',
+                    body: JSON.stringify(data)
+                });
+            } else {
+                await chamarFuncaoFirebase('updateAdminReservation', {
+                    id: reservation.id,
+                    data
+                });
+            }
+            reservaEdicaoAdmin = false;
+            reservaEdicaoAdminId = null;
+            fecharEdicaoReservaUsuario(false);
+            await carregarPainelAdmin();
+            await atualizarTabela();
+            await carregarReservasDisponibilidade();
+            focarResultadoListaReservas();
+            await mostrarDialogoTechAgenda({
+                tipo: 'sucesso',
+                titulo: 'Reserva alterada',
+                mensagem: 'A data e o horário da reserva foram atualizados com sucesso.'
+            });
+        } else {
+            await apiReservasUsuario('update', { id: reservation.id, data });
+            fecharEdicaoReservaUsuario();
+            await carregarMinhasReservas();
+            await carregarReservasDisponibilidade();
+        }
     } catch (error) {
         status.textContent = error.message;
         status.classList.add('erro');
@@ -3269,6 +3390,52 @@ function configurarFiltrosLista() {
             button.disabled = showAll.checked;
         });
     }
+
+    const tbody = document.querySelector('#tabela-reservas tbody');
+    tbody?.addEventListener?.('click', (event) => {
+        const row = event.target.closest('tr[data-reservation-id]');
+        if (row && tbody.contains(row)) abrirDetalhesReservaAdmin(row.dataset.reservationId);
+    });
+    tbody?.addEventListener?.('keydown', (event) => {
+        const row = event.target.closest('tr[data-reservation-id]');
+        if (!row || !tbody.contains(row) || !['Enter', ' '].includes(event.key)) return;
+        event.preventDefault();
+        abrirDetalhesReservaAdmin(row.dataset.reservationId);
+    });
+
+    const detailsModal = document.getElementById('modalDetalhesReservaAdmin');
+    const editModal = document.getElementById('modalEditarReservaUsuario');
+    detailsModal?.addEventListener?.('click', (event) => {
+        if (event.target === detailsModal) fecharDetalhesReservaAdmin();
+    });
+    editModal?.addEventListener?.('click', (event) => {
+        if (event.target === editModal) fecharEdicaoReservaUsuario();
+    });
+    document.addEventListener?.('keydown', (event) => {
+        const activeModal = [detailsModal, editModal]
+            .find((modal) => modal?.style.display === 'flex');
+        if (!activeModal) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            if (activeModal === detailsModal) fecharDetalhesReservaAdmin();
+            else fecharEdicaoReservaUsuario();
+            return;
+        }
+        if (event.key !== 'Tab') return;
+        const focusable = [...activeModal.querySelectorAll(
+            'button:not([hidden]):not(:disabled), input:not([type="hidden"]):not(:disabled)'
+        )];
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    });
 }
 
 function situacaoReservaLista(reserva, agora = new Date()) {
@@ -3354,6 +3521,13 @@ function renderizarListaReservas(lista = todasAsReservas) {
 
 function criarLinhaReservaLista(reserva, agora) {
     const row = document.createElement('tr');
+    if (reserva.id) {
+        row.dataset.reservationId = reserva.id;
+        row.tabIndex = 0;
+        row.setAttribute('role', 'button');
+        row.setAttribute('aria-haspopup', 'dialog');
+        row.setAttribute('aria-label', `Ver detalhes da reserva de ${reserva.ambiente || 'ambiente'} por ${reserva.usuario || 'usuário'}`);
+    }
     const interval = extrairIntervaloReserva(reserva);
     const status = situacaoReservaLista(reserva, agora);
     const environment = document.createElement('td');

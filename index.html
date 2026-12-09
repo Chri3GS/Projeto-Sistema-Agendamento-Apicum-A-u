@@ -263,7 +263,7 @@
 
             <section class="admin-panel-card">
                 <div class="admin-panel-heading">
-                    <div><h2>Reservas</h2><p>Consulte, filtre, cancele ou remova registros.</p></div>
+                    <div><h2>Histórico de Reservas</h2><p>Consulte o histórico de agendamentos realizados no sistema.</p></div>
                 </div>
                 <div class="admin-reservation-filters">
                     <label>Ambiente<select id="filtro-reserva-ambiente" onchange="renderizarTabelaAdminReservas()"><option value="">Todos</option></select></label>
@@ -273,8 +273,8 @@
                 </div>
                 <div class="admin-table-wrap">
                     <table class="admin-table admin-reservations-table">
-                        <thead><tr><th>Usuário</th><th>Ambiente</th><th>Data e horário</th><th>Motivo</th><th>Situação</th><th>Ações</th></tr></thead>
-                        <tbody id="admin-tbody-reservas"><tr><td colspan="6">Carregando reservas...</td></tr></tbody>
+                        <thead><tr><th>Usuário</th><th>Ambiente</th><th>Data e horário</th><th>Motivo</th><th>Situação</th></tr></thead>
+                        <tbody id="admin-tbody-reservas"><tr><td colspan="5">Carregando reservas...</td></tr></tbody>
                     </table>
                 </div>
             </section>
@@ -416,7 +416,7 @@
                         </tbody>
                     </table>
                 </div>
-                <p id="lista-resultado-count" class="reservation-list-result-count" aria-live="polite"></p>
+                <p id="lista-resultado-count" class="reservation-list-result-count" aria-live="polite" tabindex="-1"></p>
             </section>
         </section>
 
@@ -539,10 +539,38 @@
         </div>
     </div>
 </div>
-<div id="modalEditarReservaUsuario" class="modal">
-    <div class="modal-content user-reservation-edit-content">
+<div id="modalDetalhesReservaAdmin" class="modal" aria-hidden="true">
+    <div class="modal-content user-reservation-edit-content admin-reservation-details-content"
+        role="dialog" aria-modal="true" aria-labelledby="detalhes-reserva-titulo">
         <div class="modal-header">
-            <h2>Alterar reserva</h2>
+            <h2 id="detalhes-reserva-titulo">Detalhes da reserva</h2>
+            <button type="button" class="close-modal" aria-label="Fechar detalhes"
+                onclick="fecharDetalhesReservaAdmin()">&times;</button>
+        </div>
+        <div class="admin-reservation-details-body">
+            <dl>
+                <div><dt>Ambiente</dt><dd id="detalhes-reserva-ambiente"></dd></div>
+                <div><dt>Responsável</dt><dd id="detalhes-reserva-responsavel"></dd></div>
+                <div id="detalhes-reserva-email-item"><dt>E-mail</dt><dd id="detalhes-reserva-email"></dd></div>
+                <div><dt>Data</dt><dd id="detalhes-reserva-data"></dd></div>
+                <div><dt>Horário</dt><dd id="detalhes-reserva-horario"></dd></div>
+                <div><dt>Motivo</dt><dd id="detalhes-reserva-motivo"></dd></div>
+                <div><dt>Situação</dt><dd id="detalhes-reserva-situacao"></dd></div>
+            </dl>
+        </div>
+        <div class="modal-footer modal-footer-botoes admin-reservation-details-actions">
+            <button id="detalhes-reserva-alterar" class="btn-primary" type="button"
+                onclick="alterarReservaSelecionadaAdmin()">Alterar reserva</button>
+            <button id="detalhes-reserva-cancelar" class="btn-info danger" type="button"
+                onclick="cancelarReservaSelecionadaAdmin()">Cancelar reserva</button>
+        </div>
+    </div>
+</div>
+<div id="modalEditarReservaUsuario" class="modal" aria-hidden="true">
+    <div class="modal-content user-reservation-edit-content" role="dialog" aria-modal="true"
+        aria-labelledby="editar-reserva-titulo">
+        <div class="modal-header">
+            <h2 id="editar-reserva-titulo">Alterar reserva</h2>
             <button type="button" class="close-modal" aria-label="Fechar" onclick="fecharEdicaoReservaUsuario()">&times;</button>
         </div>
         <form id="form-editar-reserva-usuario" class="user-reservation-edit-form" onsubmit="salvarEdicaoReservaUsuario(event)">

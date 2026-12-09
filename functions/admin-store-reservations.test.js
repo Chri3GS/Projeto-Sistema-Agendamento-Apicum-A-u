@@ -648,6 +648,136 @@ test('transações simultâneas de alteração não excedem a capacidade do ambi
     assert.equal(results.filter((result) => result.status === 'rejected').length, 1);
 });
 
+test('admin altera a mesma reserva, preserva o responsável e registra ator e notificação', async () => {
+    const { store, data } = createFirestoreFixture([
+        existingReservation('owner-a', {
+            usuario: 'Ana',
+            usuarioEmail: 'ana@example.com',
+            criadoPorUid: 'admin-uid'
+        })
+    ]);
+    const newDate = bookingDate(8);
+
+    await store.updateAdminReservation('seed-0', {
+        dataReserva: newDate,
+        horaInicio: '14:00',
+        horaFim: '15:00'
+    }, 'admin-uid');
+
+    const reservation = data.get('reservas').get('seed-0');
+    assert.equal(data.get('reservas').size, 1);
+    assert.equal(reservation.usuarioUid, 'owner-a');
+    assert.equal(reservation.usuarioEmail, 'ana@example.com');
+    assert.equal(reservation.criadoPorUid, 'admin-uid');
+    assert.equal(reservation.atualizadoPorUid, 'admin-uid');
+    assert.equal(reservation.dataReserva, newDate);
+    assert.equal(data.get('adminAuditoria').size, 1);
+    assert.equal([...data.get('adminAuditoria').values()][0].acao, 'reserva_alterada');
+    assert.equal((await store.listAdminNotifications())[0].tipo, 'reserva_alterada');
+});
+
+test('admin preserva segmentos de reserva de dia inteiro ao mudar a data', async () => {
+    const { store, data } = createFirestoreFixture([
+        existingReservation('owner-a', {
+            horaInicio: '08:00',
+            horaFim: '18:00',
+            segmentos: [
+                { horaInicio: '08:00', horaFim: '12:00' },
+                { horaInicio: '13:00', horaFim: '18:00' }
+            ]
+        })
+    ]);
+    const newDate = bookingDate(8);
+
+    await store.updateAdminReservation('seed-0', {
+        dataReserva: newDate,
+        horaInicio: '08:00',
+        horaFim: '18:00',
+        diaInteiro: true
+    }, 'admin-uid');
+
+    assert.equal(data.get('reservas').get('seed-0').dataReserva, newDate);
+    assert.deepEqual(data.get('reservas').get('seed-0').segmentos, [
+        { horaInicio: '08:00', horaFim: '12:00' },
+        { horaInicio: '13:00', horaFim: '18:00' }
+    ]);
+});
+
+test('admin não altera uma reserva quando o responsável tem outro agendamento conflitante', async () => {
+    const newDate = bookingDate(8);
+    const original = existingReservation('owner-a');
+    const { store, data } = createFirestoreFixture([
+        original,
+        existingReservation('owner-a', {
+            ambienteId: 'sala-01',
+            ambiente: 'Sala 01',
+            dataReserva: newDate,
+            horaInicio: '10:00',
+            horaFim: '11:00'
+        })
+    ]);
+
+    await assert.rejects(
+        store.updateAdminReservation('seed-0', {
+            dataReserva: newDate,
+            horaInicio: '10:30',
+            horaFim: '11:30'
+        }, 'admin-uid'),
+        (error) => error instanceof StoreError && error.statusCode === 409
+    );
+    assert.equal(data.get('reservas').get('seed-0').dataReserva, original.dataReserva);
+    await assert.rejects(
+        store.updateAdminReservation('seed-0', {
+            dataReserva: newDate,
+            horaInicio: '14:00',
+            horaFim: '15:00'
+        }, 'owner-a'),
+        (error) => error instanceof StoreError && error.statusCode === 403
+    );
+});
+
+test('admin não altera reservas concluídas ou canceladas', async () => {
+    const { store } = createFirestoreFixture([
+        existingReservation('owner-a', { dataReserva: bookingDate(-1) }),
+        existingReservation('owner-b', { status: 'cancelada' })
+    ]);
+    const change = {
+        dataReserva: bookingDate(8),
+        horaInicio: '14:00',
+        horaFim: '15:00'
+    };
+
+    await assert.rejects(
+        store.updateAdminReservation('seed-0', change, 'admin-uid'),
+        (error) => error instanceof StoreError && error.statusCode === 409
+    );
+    await assert.rejects(
+        store.updateAdminReservation('seed-1', change, 'admin-uid'),
+        (error) => error instanceof StoreError && error.statusCode === 409
+    );
+});
+
+test('admin cancela sem excluir o registro e audita e notifica a operação', async () => {
+    const { store, data } = createFirestoreFixture([
+        existingReservation('owner-a', { usuario: 'Ana' })
+    ]);
+
+    await store.cancelReservation('seed-0', 'admin-uid');
+
+    const reservation = data.get('reservas').get('seed-0');
+    assert.equal(data.get('reservas').size, 1);
+    assert.equal(reservation.status, 'cancelada');
+    assert.equal(reservation.canceladoPorUid, 'admin-uid');
+    assert.equal(data.get('adminAuditoria').size, 1);
+    assert.equal([...data.get('adminAuditoria').values()][0].acao, 'reserva_cancelada');
+    assert.equal((await store.listAdminNotifications())[0].tipo, 'reserva_cancelada');
+    assert.equal((await store.listUserReservations('owner-a'))[0].situacao, 'cancelada');
+    await assert.rejects(
+        store.cancelReservation('seed-0', 'owner-a'),
+        (error) => error instanceof StoreError && error.statusCode === 403
+    );
+});
+
 test('reserva comum continua pertencendo ao UID autenticado', async () => {
     const { store, data } = createFirestoreFixture();
 

@@ -2281,6 +2281,53 @@ th { background: var(--primary-blue); color: white; }
     max-width: 480px;
 }
 
+.admin-reservation-details-content {
+    max-width: 520px;
+}
+
+.admin-reservation-details-body {
+    padding: 18px 22px;
+    background: #fff;
+}
+
+.admin-reservation-details-body dl {
+    display: grid;
+    gap: 14px;
+    margin: 0;
+}
+
+.admin-reservation-details-body dl > div {
+    display: grid;
+    gap: 4px;
+}
+
+.admin-reservation-details-body dt {
+    color: #64748b;
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.admin-reservation-details-body dd {
+    margin: 0;
+    color: #1e293b;
+    overflow-wrap: anywhere;
+}
+
+.admin-reservation-details-actions {
+    padding: 0 22px 22px;
+    background: #fff;
+}
+
+.admin-reservation-details-actions button {
+    flex: 1;
+}
+
+.admin-reservation-details-actions .danger {
+    border-color: #be123c;
+    background: #be123c;
+    color: #fff;
+}
+
 .user-reservation-edit-content .modal-header {
     position: relative;
 }
@@ -2722,7 +2769,17 @@ th { background: var(--primary-blue); color: white; }
     transition: background-color 140ms ease;
 }
 
-.reservation-list-table tbody tr:hover {
+.reservation-list-table tbody tr[role="button"] {
+    cursor: pointer;
+}
+
+.reservation-list-table tbody tr[role="button"]:hover {
+    background: #f8fbff;
+}
+
+.reservation-list-table tbody tr[role="button"]:focus-visible {
+    outline: 3px solid rgba(29, 78, 216, 0.5);
+    outline-offset: -3px;
     background: #f8fbff;
 }
 

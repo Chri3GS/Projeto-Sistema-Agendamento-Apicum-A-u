@@ -498,19 +498,47 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
     }
 
     async function cancelReservation(id, actor) {
+        await assertAdminActor(actor);
         const ref = reservations.doc(documentId(id));
         const auditRef = auditLogs.doc();
+        const notificationRef = adminNotifications.doc();
         await db.runTransaction(async (transaction) => {
             const snapshot = await transaction.get(ref);
             if (!snapshot.exists) throw new StoreError(404, 'Reserva não encontrada.');
             const reservation = snapshot.data();
-            if (reservation.status === 'cancelada') return;
+            const interval = intervalForReservation(reservation);
+            if (reservationStatus(reservation) !== 'ativa' || !interval ||
+                institutionalTime(interval.date, interval.start) <= Date.now()) {
+                throw new StoreError(409, 'Somente reservas futuras e ativas podem ser canceladas.');
+            }
             transaction.update(ref, {
                 status: 'cancelada',
-                canceladoEm: FieldValue.serverTimestamp()
+                canceladoEm: FieldValue.serverTimestamp(),
+                canceladoPorUid: actor
             });
             transaction.create(auditRef, auditEntry(actor, 'reserva_cancelada', 'reserva', id, reservation));
+            transaction.create(notificationRef, {
+                tipo: 'reserva_cancelada',
+                reservaId: ref.id,
+                responsavel: reservation.usuario || reservation.usuarioEmail || 'Usuário',
+                ambiente: reservation.ambiente || '',
+                anterior: interval,
+                novo: null,
+                lida: false,
+                criadoEm: FieldValue.serverTimestamp()
+            });
         });
+    }
+
+    async function assertAdminActor(actor) {
+        if (!adminUid || actor !== adminUid) {
+            throw new StoreError(403, 'Esta conta não tem permissão para gerenciar reservas.');
+        }
+        const user = await auth.getUser(actor);
+        if (user.disabled || normalizeEmail(user.email) !== 'centrotec.apc@gmail.com' ||
+            user.emailVerified !== true || !isGoogleProvider(user)) {
+            throw new StoreError(403, 'Esta conta não tem permissão para gerenciar reservas.');
+        }
     }
 
     async function deleteReservation(id, actor) {
@@ -550,6 +578,19 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
     async function updateUserReservation(id, input, idToken) {
         const decoded = await auth.verifyIdToken(idToken, true);
         assertGoogleUser(decoded);
+        return saveReservationUpdate(id, input, {
+            ownerUid: decoded.uid,
+            ownerEmail: normalizeEmail(decoded.email),
+            ownerName: decoded.name || decoded.email
+        });
+    }
+
+    async function updateAdminReservation(id, input, actor) {
+        await assertAdminActor(actor);
+        return saveReservationUpdate(id, input, { actor });
+    }
+
+    async function saveReservationUpdate(id, input, options) {
         const reservationRef = reservations.doc(documentId(id));
         if (!input || typeof input !== 'object' || Array.isArray(input) ||
             !validDate(input.dataReserva) || !validTime(input.horaInicio) ||
@@ -573,10 +614,11 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
         }
 
         const notificationRef = adminNotifications.doc();
+        const auditRef = options.actor ? auditLogs.doc() : null;
         await db.runTransaction(async (transaction) => {
             const reservationSnapshot = await transaction.get(reservationRef);
             if (!reservationSnapshot.exists ||
-                reservationSnapshot.data().usuarioUid !== decoded.uid) {
+                (!options.actor && reservationSnapshot.data().usuarioUid !== options.ownerUid)) {
                 throw new StoreError(404, 'Reserva não encontrada.');
             }
             const reservation = reservationSnapshot.data();
@@ -618,15 +660,18 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
                 ...(environment.nomesAnteriores || [])
             ])];
             const byEnvironmentId = reservations.where('ambienteId', '==', environmentId);
-            const byUser = reservations.where('usuarioUid', '==', decoded.uid);
-            const userEmail = normalizeEmail(decoded.email);
+            const ownerUid = options.actor ? reservation.usuarioUid : options.ownerUid;
+            const userEmail = options.actor
+                ? normalizeEmail(reservation.usuarioEmail)
+                : options.ownerEmail;
+            const byUser = ownerUid ? reservations.where('usuarioUid', '==', ownerUid) : null;
             const byUserEmail = userEmail
                 ? reservations.where('usuarioEmail', '==', userEmail)
                 : null;
             const [locks, idMatches, userMatches, emailMatches, nameMatches] = await Promise.all([
                 Promise.all(lockRefs.map((ref) => transaction.get(ref))),
                 transaction.get(byEnvironmentId),
-                transaction.get(byUser),
+                byUser ? transaction.get(byUser) : Promise.resolve({ docs: [] }),
                 byUserEmail ? transaction.get(byUserEmail) : Promise.resolve({ docs: [] }),
                 queryReservationsByNames(transaction, reservations, environmentNames)
             ]);
@@ -660,6 +705,7 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
                 dataOrdenacao: new Date(newStart),
                 atualizadoEm: FieldValue.serverTimestamp()
             };
+            if (options.actor) data.atualizadoPorUid = options.actor;
             if (isFullDay || Array.isArray(reservation.segmentos)) {
                 data.segmentos = candidateSegments;
             }
@@ -675,7 +721,8 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
             transaction.create(notificationRef, {
                 tipo: 'reserva_alterada',
                 reservaId: reservationRef.id,
-                responsavel: reservation.usuario || decoded.name || decoded.email || 'Usuário',
+                responsavel: reservation.usuario || options.ownerName ||
+                    reservation.usuarioEmail || 'Usuário',
                 ambiente: reservation.ambiente || environment.nome,
                 anterior: oldInterval,
                 novo: {
@@ -686,6 +733,16 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
                 lida: false,
                 criadoEm: FieldValue.serverTimestamp()
             });
+            if (auditRef) {
+                transaction.create(auditRef, auditEntry(options.actor, 'reserva_alterada', 'reserva', id, {
+                    anterior: oldInterval,
+                    novo: {
+                        dataReserva: input.dataReserva,
+                        horaInicio: input.horaInicio,
+                        horaFim: input.horaFim
+                    }
+                }));
+            }
         });
         return { ok: true };
     }
@@ -1032,6 +1089,7 @@ function createAdminStore({ db, auth, FieldValue, adminUid = process.env.ADMIN_U
         linkPendingReservations,
         markAdminNotificationRead,
         saveEnvironment,
+        updateAdminReservation,
         updateUserReservation
     };
 }

@@ -474,6 +474,14 @@ function createAdminServer({
                     return sendJson(response, 200, { ok: true });
                 }
                 const reservationMatch = pathname.match(/^\/api\/admin\/reservas\/([^/]+)$/);
+                if (reservationMatch && ['PUT', 'PATCH'].includes(request.method)) {
+                    const updated = await firebaseStore.updateAdminReservation(
+                        decodeURIComponent(reservationMatch[1]),
+                        await readJson(request),
+                        actor
+                    );
+                    return sendJson(response, 200, updated);
+                }
                 if (reservationMatch && request.method === 'DELETE') {
                     await firebaseStore.deleteReservation(decodeURIComponent(reservationMatch[1]), actor);
                     return sendJson(response, 200, { ok: true });

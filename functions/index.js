@@ -17,6 +17,7 @@ function callableError(error) {
     const codes = {
         400: 'invalid-argument',
         401: 'unauthenticated',
+        403: 'permission-denied',
         404: 'not-found',
         409: 'failed-precondition'
     };
@@ -87,6 +88,16 @@ exports.cancelReservation = onCall(async (request) => {
         const { id } = request.data || {};
         await store.cancelReservation(id, request.auth.uid);
         return { ok: true };
+    } catch (error) {
+        throw callableError(error);
+    }
+});
+
+exports.updateAdminReservation = onCall(async (request) => {
+    requireAdmin(request);
+    try {
+        const { id, data } = request.data || {};
+        return await store.updateAdminReservation(id, data, request.auth.uid);
     } catch (error) {
         throw callableError(error);
     }

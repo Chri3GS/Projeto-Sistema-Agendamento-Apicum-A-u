@@ -42,6 +42,12 @@ function createHandler(
                         request.data,
                         session.uid
                     ));
+                case 'updateReservation':
+                    return sendJson(200, await store.updateAdminReservation(
+                        request.id,
+                        request.data,
+                        session.uid
+                    ));
                 case 'saveEnvironment':
                     return sendJson(200, await store.saveEnvironment(
                         request.data,

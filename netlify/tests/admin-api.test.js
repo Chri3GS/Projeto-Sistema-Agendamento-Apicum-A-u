@@ -105,6 +105,50 @@ test('cria reserva para destinatário somente com sessão administrativa validad
     assert.equal(actor, 'uid-admin');
 });
 
+test('altera reserva de terceiro somente com sessão administrativa validada', async () => {
+    let updated;
+    const handler = createHandler(
+        () => ({
+            db: {},
+            store: {
+                async updateAdminReservation(id, data, actor) {
+                    updated = { id, data, actor };
+                    return { ok: true };
+                }
+            }
+        }),
+        async () => ({ uid: 'uid-admin' })
+    );
+    const deniedHandler = createHandler(
+        () => ({
+            db: {},
+            store: {
+                async updateAdminReservation() {
+                    throw new Error('Não deve executar sem sessão administrativa.');
+                }
+            }
+        }),
+        async () => null
+    );
+    const data = {
+        dataReserva: '2026-11-20',
+        horaInicio: '10:00',
+        horaFim: '11:00'
+    };
+
+    assert.equal((await deniedHandler(request('updateReservation', {
+        id: 'reservation-1',
+        data
+    }))).statusCode, 401);
+    const response = await handler(request('updateReservation', {
+        id: 'reservation-1',
+        data
+    }));
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(updated, { id: 'reservation-1', data, actor: 'uid-admin' });
+});
+
 test('retorna a lista completa somente após validar a sessão administrativa', async () => {
     let listCalled = false;
     const handler = createHandler(
