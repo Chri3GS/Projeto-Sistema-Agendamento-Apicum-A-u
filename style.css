@@ -2600,13 +2600,91 @@ th { background: var(--primary-blue); color: white; }
 
 .reservation-list-filters {
     display: grid;
-    grid-template-columns: minmax(160px, 1fr) minmax(145px, 0.85fr) minmax(160px, 1fr);
+    grid-template-columns: minmax(160px, 1fr) minmax(190px, 1.15fr) minmax(160px, 1fr) auto;
     gap: 9px;
 }
 
 .reservation-list-filters select,
 .reservation-list-filters input {
     padding: 8px 10px;
+}
+
+.reservation-list-date-control {
+    display: flex;
+    min-width: 0;
+    gap: 5px;
+}
+
+.reservation-list-date-control input {
+    min-width: 0;
+    flex: 1;
+}
+
+.reservation-list-date-button {
+    display: grid;
+    width: 36px;
+    min-width: 36px;
+    min-height: 42px;
+    flex: 0 0 36px;
+    place-items: center;
+    padding: 0;
+    border: 1px solid #dbe4f0;
+    border-radius: 9px;
+    background: #fff;
+    color: #475569;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.reservation-list-date-button:hover:not(:disabled) {
+    border-color: #93c5fd;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.reservation-list-date-button:focus-visible {
+    outline: 2px solid #60a5fa;
+    outline-offset: 2px;
+}
+
+.reservation-list-date-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.reservation-list-date-button svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+}
+
+.reservation-list-date-control input:disabled {
+    background: #f8fafc;
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.reservation-list-show-all {
+    display: flex;
+    min-height: 42px;
+    align-items: center;
+    gap: 8px;
+    color: #475569;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.reservation-list-show-all input {
+    width: 16px;
+    min-height: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: #1d4ed8;
 }
 
 .reservation-list-table-wrap {
@@ -2763,7 +2841,7 @@ th { background: var(--primary-blue); color: white; }
     }
 
     .reservation-list-filters {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
 
@@ -2800,7 +2878,11 @@ th { background: var(--primary-blue); color: white; }
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .reservation-list-filters label:last-child {
+    .reservation-list-date-filter {
+        grid-column: 1 / -1;
+    }
+
+    .reservation-list-show-all {
         grid-column: 1 / -1;
     }
 
@@ -2900,7 +2982,7 @@ th { background: var(--primary-blue); color: white; }
         grid-template-columns: 1fr;
     }
 
-    .reservation-list-filters label:last-child {
+    .reservation-list-show-all {
         grid-column: auto;
     }
 }

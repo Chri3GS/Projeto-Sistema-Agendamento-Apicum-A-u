@@ -435,18 +435,44 @@ test('filtro da Lista inicia na data de Fortaleza e aceita data manual ou vazia'
     const renderStart = script.indexOf('function renderizarListaReservas(', configureEnd);
     const renderEnd = script.indexOf('function criarLinhaReservaLista(', renderStart);
     const reservations = [
-        { usuario: 'Ana', ambiente: 'Biblioteca', data: '2026-12-07' },
-        { usuario: 'Bruno', ambiente: 'Sala 01', data: '2026-12-08' }
+        { usuario: 'Ana', ambiente: 'Biblioteca', data: '2026-12-07', situacao: 'ativa' },
+        { usuario: 'Bruno', ambiente: 'Sala 01', data: '2026-12-08', situacao: 'ativa' },
+        { usuario: 'Carla', ambiente: 'Biblioteca', data: '2026-12-08', situacao: 'cancelada' },
+        { usuario: 'Daniel', ambiente: 'Sala 01', data: '2026-12-06', situacao: 'concluida' }
     ];
+    const dateButtons = ['-1', '1'].map((offset) => ({
+        dataset: { listDateOffset: offset },
+        disabled: false,
+        addEventListener(type, handler) { this.listeners[type] = handler; },
+        listeners: {}
+    }));
     const controls = {
-        'lista-pesquisa': { value: '', addEventListener() {} },
-        'lista-filtro-ambiente': { value: '', addEventListener() {} },
+        'lista-pesquisa': {
+            value: '',
+            addEventListener(type, handler) { this.listeners[type] = handler; },
+            listeners: {}
+        },
+        'lista-filtro-ambiente': {
+            value: '',
+            addEventListener(type, handler) { this.listeners[type] = handler; },
+            listeners: {}
+        },
         'lista-filtro-data': {
             value: '',
+            disabled: false,
             listeners: {},
             addEventListener(type, handler) { this.listeners[type] = handler; }
         },
-        'lista-filtro-situacao': { value: '', addEventListener() {} },
+        'lista-filtro-situacao': {
+            value: '',
+            addEventListener(type, handler) { this.listeners[type] = handler; },
+            listeners: {}
+        },
+        'lista-exibir-todas': {
+            checked: false,
+            addEventListener(type, handler) { this.listeners[type] = handler; },
+            listeners: {}
+        },
         'lista-resultado-count': {}
     };
     const tbody = {
@@ -468,13 +494,15 @@ test('filtro da Lista inicia na data de Fortaleza e aceita data manual ou vazia'
     };
     const list = vm.runInNewContext(
         `let todasAsReservas = ${JSON.stringify(reservations)};
+        ${script.slice(dateStart, dateEnd)}
         ${script.slice(configureStart, configureEnd)}
         ${script.slice(renderStart, renderEnd)}
         ({ configurarFiltrosLista, renderizarListaReservas });`,
         {
             document: {
                 querySelector: () => tbody,
-                getElementById: (id) => controls[id]
+                getElementById: (id) => controls[id],
+                querySelectorAll: (selector) => selector === '[data-list-date-offset]' ? dateButtons : []
             },
             extrairIntervaloReserva(reserva) {
                 return {
@@ -482,18 +510,48 @@ test('filtro da Lista inicia na data de Fortaleza e aceita data manual ou vazia'
                     inicio: new Date(`${reserva.data}T10:00:00-03:00`)
                 };
             },
-            situacaoReservaLista: () => 'ativa',
+            situacaoReservaLista: (reserva) => reserva.situacao,
             criarLinhaReservaLista: (reserva) => ({ reserva })
         }
     );
     list.configurarFiltrosLista();
+    assert.equal(controls['lista-filtro-data'].disabled, false);
+
     controls['lista-filtro-data'].value = '2026-12-08';
     controls['lista-filtro-data'].listeners.change();
-    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Bruno']);
+    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Bruno', 'Carla']);
 
-    controls['lista-filtro-data'].value = '';
-    controls['lista-filtro-data'].listeners.input();
-    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Ana', 'Bruno']);
+    controls['lista-filtro-data'].value = '2026-01-01';
+    dateButtons[0].listeners.click();
+    assert.equal(controls['lista-filtro-data'].value, '2025-12-31');
+    dateButtons[1].listeners.click();
+    assert.equal(controls['lista-filtro-data'].value, '2026-01-01');
+
+    controls['lista-filtro-data'].value = '2026-12-07';
+    controls['lista-filtro-ambiente'].value = 'Biblioteca';
+    controls['lista-pesquisa'].value = 'Carla';
+    controls['lista-filtro-situacao'].value = 'cancelada';
+    controls['lista-exibir-todas'].checked = true;
+    controls['lista-exibir-todas'].listeners.change();
+    assert.equal(controls['lista-filtro-data'].disabled, true);
+    assert.deepEqual(dateButtons.map((button) => button.disabled), [true, true]);
+    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Carla']);
+    assert.equal(controls['lista-resultado-count'].textContent, 'Exibindo 1 de 4 reservas');
+
+    controls['lista-pesquisa'].value = '';
+    controls['lista-filtro-ambiente'].value = '';
+    controls['lista-filtro-situacao'].value = '';
+    list.renderizarListaReservas();
+    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario),
+        ['Daniel', 'Ana', 'Bruno', 'Carla']);
+    assert.equal(controls['lista-resultado-count'].textContent, 'Exibindo 4 de 4 reservas');
+
+    controls['lista-exibir-todas'].checked = false;
+    controls['lista-exibir-todas'].listeners.change();
+    assert.equal(controls['lista-filtro-data'].disabled, false);
+    assert.deepEqual(dateButtons.map((button) => button.disabled), [false, false]);
+    assert.equal(controls['lista-filtro-data'].value, '2026-12-07');
+    assert.deepEqual(tbody.children.map((row) => row.reserva.usuario), ['Ana']);
 
     const openList = script.slice(script.indexOf("if (sectionId === 'lista') {"));
     const updateStart = script.indexOf('async function atualizarTabela()');
@@ -510,6 +568,9 @@ test('colunas da Lista mantêm ordem e rótulos responsivos com motivo no respon
     const headers = [...html.slice(tableStart, tableEnd).matchAll(/<th scope="col">([^<]+)<\/th>/g)]
         .map((match) => match[1]);
     assert.deepEqual(headers, ['Ambiente', 'Responsável', 'Data e horário', 'Situação']);
+    assert.match(html, /data-list-date-offset="-1" aria-label="Dia anterior"/);
+    assert.match(html, /data-list-date-offset="1" aria-label="Próximo dia"/);
+    assert.match(html, /id="lista-exibir-todas" type="checkbox"/);
 
     const rowStart = script.indexOf('function criarLinhaReservaLista(');
     const rowEnd = script.indexOf('function abrirModalConfirmacao(', rowStart);

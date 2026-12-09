@@ -368,9 +368,23 @@
                             <span class="sr-only">Filtrar por ambiente</span>
                             <select id="lista-filtro-ambiente"><option value="">Todos os ambientes</option></select>
                         </label>
-                        <label>
+                        <label class="reservation-list-date-filter">
                             <span class="sr-only">Filtrar por data</span>
-                            <input id="lista-filtro-data" type="date" aria-label="Filtrar por data">
+                            <span class="reservation-list-date-control">
+                                <button class="reservation-list-date-button" type="button"
+                                    data-list-date-offset="-1" aria-label="Dia anterior" title="Dia anterior">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                        <path d="m14.5 5-7 7 7 7"></path>
+                                    </svg>
+                                </button>
+                                <input id="lista-filtro-data" type="date" aria-label="Filtrar por data">
+                                <button class="reservation-list-date-button" type="button"
+                                    data-list-date-offset="1" aria-label="Próximo dia" title="Próximo dia">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                        <path d="m9.5 5 7 7-7 7"></path>
+                                    </svg>
+                                </button>
+                            </span>
                         </label>
                         <label>
                             <span class="sr-only">Filtrar por situação</span>
@@ -380,6 +394,10 @@
                                 <option value="concluida">Concluída</option>
                                 <option value="cancelada">Cancelada</option>
                             </select>
+                        </label>
+                        <label class="reservation-list-show-all">
+                            <input id="lista-exibir-todas" type="checkbox">
+                            <span>Exibir todas as reservas</span>
                         </label>
                     </div>
                 </div>

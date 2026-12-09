@@ -3169,6 +3169,20 @@ function definirDataInicialFiltroLista() {
     if (filtroData) filtroData.value = obterDataAtualCentroTecnologico();
 }
 
+function deslocarDataFiltroLista(dias) {
+    const filtroData = document.getElementById('lista-filtro-data');
+    if (!filtroData || filtroData.disabled || !filtroData.value || !Number.isInteger(dias)) return;
+
+    const [ano, mes, dia] = filtroData.value.split('-').map(Number);
+    const data = new Date(Date.UTC(ano, mes - 1, dia + dias));
+    filtroData.value = [
+        data.getUTCFullYear(),
+        String(data.getUTCMonth() + 1).padStart(2, '0'),
+        String(data.getUTCDate()).padStart(2, '0')
+    ].join('-');
+    renderizarListaReservas();
+}
+
 async function atualizarTabela() {
     if (!temAcessoAdministrativo()) {
         atualizarVisibilidadeMenuAdmin(false);
@@ -3231,11 +3245,30 @@ function configurarFiltrosLista() {
     const environment = document.getElementById('lista-filtro-ambiente');
     const date = document.getElementById('lista-filtro-data');
     const status = document.getElementById('lista-filtro-situacao');
+    const showAll = document.getElementById('lista-exibir-todas');
     [search, environment, date, status].forEach((control) => {
         if (!control) return;
         control.addEventListener('input', () => renderizarListaReservas());
         control.addEventListener('change', () => renderizarListaReservas());
     });
+    document.querySelectorAll('[data-list-date-offset]').forEach((button) => {
+        button.addEventListener('click', () => {
+            deslocarDataFiltroLista(Number(button.dataset.listDateOffset));
+        });
+    });
+    if (showAll) {
+        showAll.addEventListener('change', () => {
+            if (date) date.disabled = showAll.checked;
+            document.querySelectorAll('[data-list-date-offset]').forEach((button) => {
+                button.disabled = showAll.checked;
+            });
+            renderizarListaReservas();
+        });
+        if (date) date.disabled = showAll.checked;
+        document.querySelectorAll('[data-list-date-offset]').forEach((button) => {
+            button.disabled = showAll.checked;
+        });
+    }
 }
 
 function situacaoReservaLista(reserva, agora = new Date()) {
@@ -3286,13 +3319,14 @@ function renderizarListaReservas(lista = todasAsReservas) {
     const environment = document.getElementById('lista-filtro-ambiente')?.value || '';
     const date = document.getElementById('lista-filtro-data')?.value || '';
     const status = document.getElementById('lista-filtro-situacao')?.value || '';
+    const showAll = document.getElementById('lista-exibir-todas')?.checked || false;
     const now = new Date();
     const filtered = lista.filter((reserva) => {
         const matchesSearch = `${reserva.usuario || ''} ${reserva.ambiente || ''}`
             .toLocaleLowerCase('pt-BR').includes(search);
         if (!matchesSearch || (environment && reserva.ambiente !== environment)) return false;
         const interval = extrairIntervaloReserva(reserva);
-        if (date && interval?.dataStr !== date) return false;
+        if (!showAll && date && interval?.dataStr !== date) return false;
         return !status || situacaoReservaLista(reserva, now) === status;
     }).sort((left, right) => {
         const startA = extrairIntervaloReserva(left)?.inicio?.getTime() || 0;
