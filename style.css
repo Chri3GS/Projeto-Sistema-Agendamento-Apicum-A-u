@@ -1023,7 +1023,7 @@ button {
     font-weight: 600;
 }
 
-.modal-dialogo-techagenda {
+.modal.modal-dialogo-techagenda {
     z-index: 2100;
 }
 
@@ -1033,6 +1033,28 @@ button {
 
 .dialogo-techagenda-body {
     overflow-y: auto;
+}
+
+.dialogo-techagenda-logo {
+    display: block;
+    width: 96px;
+    height: 64px;
+    margin: 0 auto 14px;
+    object-fit: contain;
+}
+
+.dialogo-techagenda-logo[hidden] {
+    display: none;
+}
+
+.dialogo-techagenda-install-icon {
+    width: 30px;
+    height: 30px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
 }
 
 .dialogo-techagenda-content .close-modal {

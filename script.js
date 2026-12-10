@@ -75,7 +75,10 @@ function mostrarDialogoTechAgenda({
     detalhes = [],
     cancelavel = false,
     textoCancelar = 'Voltar',
-    textoConfirmar = 'OK'
+    textoConfirmar = 'OK',
+    icone = null,
+    mostrarLogo = false,
+    restaurarFoco = true
 }) {
     const modal = document.getElementById('modalDialogoTechAgenda');
     if (!modal) {
@@ -86,13 +89,14 @@ function mostrarDialogoTechAgenda({
     if (dialogoTechAgendaAtivo) fecharDialogoTechAgenda(false);
 
     const cabecalho = document.getElementById('dialogo-techagenda-cabecalho');
-    const icone = document.getElementById('dialogo-techagenda-icone');
+    const iconeElemento = document.getElementById('dialogo-techagenda-icone');
     const tituloElemento = document.getElementById('dialogo-techagenda-titulo');
     const mensagemElemento = document.getElementById('dialogo-techagenda-mensagem');
     const detalhesElemento = document.getElementById('dialogo-techagenda-detalhes');
     const fechar = document.getElementById('dialogo-techagenda-fechar');
     const cancelar = document.getElementById('dialogo-techagenda-cancelar');
     const confirmar = document.getElementById('dialogo-techagenda-confirmar');
+    const logo = document.getElementById('dialogo-techagenda-logo');
     const aparencias = {
         sucesso: { icone: '✓', classe: 'is-success' },
         erro: { icone: '!', classe: 'is-error' },
@@ -103,8 +107,22 @@ function mostrarDialogoTechAgenda({
 
     tituloElemento.textContent = titulo;
     mensagemElemento.textContent = mensagem;
-    icone.textContent = aparencia.icone;
-    icone.className = `icone-sucesso-circulo dialogo-techagenda-icon ${aparencia.classe}`;
+    iconeElemento.className = `icone-sucesso-circulo dialogo-techagenda-icon ${aparencia.classe}`;
+    iconeElemento.replaceChildren();
+    if (icone === 'instalar') {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        svg.classList.add('dialogo-techagenda-install-icon');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'M12 3v11m0 0 4-4m-4 4-4-4M5 15v5h14v-5');
+        svg.appendChild(path);
+        iconeElemento.replaceChildren(svg);
+    } else {
+        iconeElemento.textContent = aparencia.icone;
+    }
+    if (logo) logo.hidden = !mostrarLogo;
     cabecalho.className = 'modal-header modal-header-sucesso';
     fechar.setAttribute('aria-label', 'Fechar diálogo');
     cancelar.textContent = textoCancelar;
@@ -130,7 +148,8 @@ function mostrarDialogoTechAgenda({
             modal,
             cancelavel,
             resolver: resolve,
-            focoAnterior: document.activeElement
+            focoAnterior: document.activeElement,
+            restaurarFoco
         };
         (cancelavel ? cancelar : confirmar).focus();
     });
@@ -142,7 +161,9 @@ function fecharDialogoTechAgenda(resultado) {
     dialogoTechAgendaAtivo = null;
     dialogo.modal.style.display = 'none';
     dialogo.modal.setAttribute('aria-hidden', 'true');
-    if (dialogo.focoAnterior?.isConnected && dialogo.focoAnterior !== document.body) {
+    if (dialogo.restaurarFoco &&
+        dialogo.focoAnterior?.isConnected &&
+        dialogo.focoAnterior !== document.body) {
         dialogo.focoAnterior.focus({ preventScroll: true });
     }
     dialogo.resolver(resultado);
@@ -1216,13 +1237,13 @@ function reservaAdminPodeModificar(reserva) {
         intervalo?.inicio && intervalo.inicio > new Date());
 }
 
-function abrirDetalhesReservaAdmin(id) {
+function abrirDetalhesReservaAdmin(id, focoAnteriorOverride = null) {
     const reserva = todasAsReservas.find((item) => item.id === id);
     const modal = document.getElementById('modalDetalhesReservaAdmin');
     if (!reserva || !modal) return;
 
     reservaDetalhesAdminId = id;
-    focoAnteriorDetalhesReserva = document.activeElement;
+    focoAnteriorDetalhesReserva = focoAnteriorOverride || document.activeElement;
     const intervalo = extrairIntervaloReserva(reserva);
     const status = statusReservaAdmin(reserva);
     const statusText = {
@@ -1271,7 +1292,14 @@ function alterarReservaSelecionadaAdmin() {
 }
 
 function cancelarReservaSelecionadaAdmin() {
-    if (reservaDetalhesAdminId) cancelarReservaAdmin(reservaDetalhesAdminId);
+    const id = reservaDetalhesAdminId;
+    if (!id) return;
+    const focoAnterior = focoAnteriorDetalhesReserva;
+    fecharDetalhesReservaAdmin(false);
+    cancelarReservaAdmin(id, {
+        reabrirDetalhesAoVoltar: true,
+        focoAnterior
+    });
 }
 
 function renderizarTabelaAdminReservas() {
@@ -1320,7 +1348,10 @@ function renderizarTabelaAdminReservas() {
     });
 }
 
-async function cancelarReservaAdmin(id) {
+async function cancelarReservaAdmin(id, {
+    reabrirDetalhesAoVoltar = false,
+    focoAnterior = null
+} = {}) {
     const reserva = todasAsReservas.find((item) => item.id === id);
     const confirmado = await mostrarDialogoTechAgenda({
         tipo: 'aviso',
@@ -1329,9 +1360,15 @@ async function cancelarReservaAdmin(id) {
         detalhes: reserva ? detalhesReservaDialogo(reserva) : [],
         cancelavel: true,
         textoCancelar: 'Voltar',
-        textoConfirmar: 'Confirmar cancelamento'
+        textoConfirmar: 'Confirmar cancelamento',
+        restaurarFoco: false
     });
-    if (!confirmado) return;
+    if (!confirmado) {
+        if (reabrirDetalhesAoVoltar) {
+            abrirDetalhesReservaAdmin(id, focoAnterior);
+        }
+        return;
+    }
     try {
         if (window.techAgendaNetlifyAdminSession) {
             await apiNetlifyAdmin('cancelReservation', { id });
@@ -1607,7 +1644,7 @@ function fecharEdicaoReservaUsuario(retornarParaDetalhes = true) {
     const retornar = reservaEdicaoAdmin && retornarParaDetalhes && idDetalhes;
     reservaEdicaoAdmin = false;
     reservaEdicaoAdminId = null;
-    if (retornar) abrirDetalhesReservaAdmin(idDetalhes);
+    if (retornar) abrirDetalhesReservaAdmin(idDetalhes, focoAnteriorDetalhesReserva);
 }
 
 async function salvarEdicaoReservaUsuario(event) {
@@ -1877,13 +1914,14 @@ function configurarInstalacaoPwa() {
     if (!installButton) return;
 
     let installPromptEvent = null;
-    const isIosDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    const userAgent = navigator.userAgent || '';
+    const isIosDevice = /iPad|iPhone|iPod/.test(userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isInstalled = () => window.matchMedia('(display-mode: standalone)').matches ||
         navigator.standalone === true;
     const isAdminPanel = window.location.pathname.replace(/\/+$/, '') === '/admin/painel';
     const updateInstallButton = () => {
-        installButton.hidden = isAdminPanel || isInstalled() || (!installPromptEvent && !isIosDevice);
+        installButton.hidden = isAdminPanel || isInstalled();
     };
 
     window.addEventListener('beforeinstallprompt', (event) => {
@@ -1895,24 +1933,56 @@ function configurarInstalacaoPwa() {
         installPromptEvent = null;
         installButton.hidden = true;
     });
+    const displayMode = window.matchMedia('(display-mode: standalone)');
+    displayMode.addEventListener?.('change', updateInstallButton);
     installButton.addEventListener('click', async () => {
         if (isInstalled()) {
             updateInstallButton();
             return;
         }
 
-        if (installPromptEvent) {
-            const promptEvent = installPromptEvent;
+        const promptEvent = installPromptEvent;
+        const hasPrompt = Boolean(promptEvent);
+        let mensagem = 'Instale o TechAgenda no seu dispositivo e acesse o sistema de agendamentos diretamente pela tela inicial.';
+        let textoConfirmar = 'Instalar';
+        if (!hasPrompt) {
+            textoConfirmar = 'Entendi';
+            const isSafari = /safari/i.test(userAgent) &&
+                !/chrome|crios|android|fxios|firefox|edg|opr/i.test(userAgent);
+            if (isIosDevice && isSafari) {
+                mensagem = 'No Safari, toque em Compartilhar e escolha “Adicionar à Tela de Início”.';
+            } else if (isIosDevice) {
+                mensagem = 'Para instalar no iPhone ou iPad, abra esta página no Safari, toque em Compartilhar e escolha “Adicionar à Tela de Início”.';
+            } else if (/android/i.test(userAgent)) {
+                mensagem = 'No menu do navegador, escolha “Instalar app” ou “Adicionar à tela inicial”. Se nenhuma opção estiver disponível, tente novamente em um navegador compatível.';
+            } else {
+                mensagem = 'No menu do navegador ou na barra de endereço, procure “Instalar TechAgenda” ou “Instalar aplicativo”. Se essa opção não estiver disponível, tente novamente em um navegador compatível.';
+            }
+        }
+
+        const confirmado = await mostrarDialogoTechAgenda({
+            tipo: 'informacao',
+            titulo: 'Instalar aplicativo?',
+            mensagem,
+            cancelavel: true,
+            textoCancelar: 'Cancelar',
+            textoConfirmar,
+            icone: 'instalar',
+            mostrarLogo: true
+        });
+        if (!confirmado || !hasPrompt || isInstalled()) {
+            updateInstallButton();
+            return;
+        }
+
+        if (installPromptEvent === promptEvent) {
             installPromptEvent = null;
             updateInstallButton();
             try {
-                await promptEvent.prompt();
+                const promptResult = promptEvent.prompt();
                 const choice = await promptEvent.userChoice;
-                if (choice.outcome === 'accepted') {
-                    installButton.hidden = true;
-                } else {
-                    updateInstallButton();
-                }
+                await promptResult;
+                if (choice.outcome !== 'accepted') updateInstallButton();
             } catch (error) {
                 console.error('Não foi possível iniciar a instalação do TechAgenda:', error);
                 await mostrarDialogoTechAgenda({
@@ -1922,15 +1992,6 @@ function configurarInstalacaoPwa() {
                 });
                 updateInstallButton();
             }
-            return;
-        }
-
-        if (isIosDevice) {
-            await mostrarDialogoTechAgenda({
-                tipo: 'informacao',
-                titulo: 'Adicionar à Tela de Início',
-                mensagem: 'No Safari, toque em Compartilhar e escolha “Adicionar à Tela de Início”. Se estiver usando outro navegador, abra esta página no Safari e repita o processo.'
-            });
         }
     });
 

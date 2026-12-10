@@ -985,3 +985,177 @@ test('sincroniza logout Google, revoga sessão administrativa e restaura botão 
     assert.equal(avatar.hidden, true);
     assert.equal(browser.window.location.destination, '/?login=google');
 });
+
+test('confirma antes de abrir o prompt oficial de instalação e mantém o botão até a instalação real', async () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const start = script.indexOf('function configurarInstalacaoPwa()');
+    const end = script.indexOf('\nfunction ', start + 1);
+    assert.ok(start >= 0 && end > start, 'encontrou a configuração da instalação PWA');
+
+    const listeners = {};
+    const buttonListeners = {};
+    const dialogs = [];
+    const button = {
+        hidden: true,
+        addEventListener(type, listener) {
+            buttonListeners[type] = listener;
+        }
+    };
+    let confirmDialog;
+    const browser = {
+        window: {
+            location: { pathname: '/', protocol: 'https:', hostname: 'techagenda.test' },
+            addEventListener(type, listener) {
+                listeners[type] = listener;
+            },
+            matchMedia() {
+                return { matches: false, addEventListener() {} };
+            }
+        },
+        navigator: {
+            userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/120.0.0.0 Mobile Safari/537.36',
+            platform: 'Linux armv8l',
+            maxTouchPoints: 0
+        },
+        document: {
+            getElementById(id) {
+                return id === 'btn-instalar-app' ? button : null;
+            }
+        },
+        mostrarDialogoTechAgenda(options) {
+            dialogs.push(options);
+            return new Promise((resolve) => {
+                confirmDialog = resolve;
+            });
+        },
+        console
+    };
+    const configure = vm.runInNewContext(
+        `${script.slice(start, end)}; configurarInstalacaoPwa;`,
+        browser
+    );
+    configure();
+
+    let prevented = false;
+    let promptCalls = 0;
+    listeners.beforeinstallprompt({
+        preventDefault() {
+            prevented = true;
+        },
+        prompt() {
+            promptCalls += 1;
+            return Promise.resolve();
+        },
+        userChoice: Promise.resolve({ outcome: 'accepted' })
+    });
+    assert.equal(prevented, true);
+    assert.equal(button.hidden, false);
+
+    const cancelledInstall = buttonListeners.click();
+    await new Promise(setImmediate);
+    assert.equal(promptCalls, 0);
+    assert.equal(dialogs[0].titulo, 'Instalar aplicativo?');
+    assert.equal(dialogs[0].textoCancelar, 'Cancelar');
+    assert.equal(dialogs[0].textoConfirmar, 'Instalar');
+    assert.equal(dialogs[0].icone, 'instalar');
+    assert.equal(dialogs[0].mostrarLogo, true);
+    assert.match(dialogs[0].mensagem, /Instale o TechAgenda no seu dispositivo/);
+    confirmDialog(false);
+    await cancelledInstall;
+    assert.equal(promptCalls, 0);
+
+    const confirmedInstall = buttonListeners.click();
+    await new Promise(setImmediate);
+    assert.equal(promptCalls, 0);
+    confirmDialog(true);
+    await confirmedInstall;
+    assert.equal(promptCalls, 1);
+    assert.equal(button.hidden, false);
+
+    listeners.appinstalled();
+    assert.equal(button.hidden, true);
+});
+
+test('mostra instruções manuais em navegadores sem beforeinstallprompt e oculta se já instalado', async () => {
+    const script = fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8');
+    const start = script.indexOf('function configurarInstalacaoPwa()');
+    const end = script.indexOf('\nfunction ', start + 1);
+    const listeners = {};
+    const buttonListeners = {};
+    const dialogs = [];
+    const button = {
+        hidden: true,
+        addEventListener(type, listener) {
+            buttonListeners[type] = listener;
+        }
+    };
+    let confirmDialog;
+    const browser = {
+        window: {
+            location: { pathname: '/', protocol: 'https:', hostname: 'techagenda.test' },
+            addEventListener(type, listener) {
+                listeners[type] = listener;
+            },
+            matchMedia() {
+                return { matches: false, addEventListener() {} };
+            }
+        },
+        navigator: {
+            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',
+            platform: 'iPhone',
+            maxTouchPoints: 5
+        },
+        document: {
+            getElementById(id) {
+                return id === 'btn-instalar-app' ? button : null;
+            }
+        },
+        mostrarDialogoTechAgenda(options) {
+            dialogs.push(options);
+            return new Promise((resolve) => {
+                confirmDialog = resolve;
+            });
+        },
+        console
+    };
+    const configure = vm.runInNewContext(
+        `${script.slice(start, end)}; configurarInstalacaoPwa;`,
+        browser
+    );
+    configure();
+    assert.equal(button.hidden, false);
+
+    const manualInstructions = buttonListeners.click();
+    await new Promise(setImmediate);
+    assert.equal(dialogs[0].titulo, 'Instalar aplicativo?');
+    assert.match(dialogs[0].mensagem, /Safari.*Compartilhar.*Adicionar à Tela de Início/);
+    assert.equal(dialogs[0].textoConfirmar, 'Entendi');
+    confirmDialog(true);
+    await manualInstructions;
+
+    const installedBrowser = {
+        ...browser,
+        window: {
+            ...browser.window,
+            matchMedia() {
+                return { matches: true, addEventListener() {} };
+            }
+        }
+    };
+    const installedButton = {
+        hidden: false,
+        addEventListener(type, listener) {
+            buttonListeners[type] = listener;
+        }
+    };
+    installedBrowser.document = {
+        getElementById(id) {
+            return id === 'btn-instalar-app' ? installedButton : null;
+        }
+    };
+    vm.runInNewContext(
+        `${script.slice(start, end)}; configurarInstalacaoPwa();`,
+        installedBrowser
+    );
+    assert.equal(installedButton.hidden, true);
+});
